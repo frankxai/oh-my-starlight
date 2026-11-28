@@ -126,7 +126,7 @@ def _endpoint_and_model(model: str, key: str | None = None) -> tuple[str, str, s
     return VERCEL_GATEWAY, resolved_key, model.removeprefix("vercel/")
 
 
-def attempt(model: str, key: str | None, prompt: str, timeout: int = 120) -> tuple[bool, dict]:
+def attempt(model: str, key: str | None, prompt: str, timeout: int = 120, max_tokens: int = 4096) -> tuple[bool, dict]:
     """One gateway call. Returns (ok, details). Ok carries content+cost."""
     try:
         endpoint, bearer, wire_model = _endpoint_and_model(model, key)
@@ -136,7 +136,7 @@ def attempt(model: str, key: str | None, prompt: str, timeout: int = 120) -> tup
     body = json.dumps({
         "model": wire_model,
         "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 2048,
+        "max_tokens": max_tokens,
     }).encode("utf-8")
     req = urllib.request.Request(endpoint, data=body, method="POST", headers={
         "Authorization": f"Bearer {bearer}",
@@ -159,7 +159,16 @@ def attempt(model: str, key: str | None, prompt: str, timeout: int = 120) -> tup
         return False, {"model": model, "status": None, "error": str(e),
                        "latency_ms": int((time.time() - t0) * 1000)}
     latency = int((time.time() - t0) * 1000)
-    content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    msg = (data.get("choices") or [{}])[0].get("message", {}) or {}
+    content = (msg.get("content") or "").strip()
+    if not content:
+        reasoning_len = len((msg.get("reasoning_content") or "").strip())
+        reason = (
+            f"empty_content_reasoning_truncated (reasoning_chars={reasoning_len})"
+            if reasoning_len
+            else "empty_content"
+        )
+        return False, {"model": model, "status": 200, "error": reason, "latency_ms": latency}
     cost = estimate_cost(model, data.get("usage", {}))
     gw = (data.get("provider_metadata") or {}).get("gateway", {})
     provider = gw.get("finalProvider") or (gw.get("routing") or {}).get("finalProvider") or (
@@ -169,7 +178,7 @@ def attempt(model: str, key: str | None, prompt: str, timeout: int = 120) -> tup
                   "latency_ms": latency, "provider": provider}
 
 
-def call(task_class: str, prompt: str) -> dict:
+def call(task_class: str, prompt: str, max_tokens: int = 4096) -> dict:
     r = route(task_class)
     chain = [m for m in r["chain"] if m.startswith(("vercel/", "cloudflare-workers-ai/"))]
     if not chain:
@@ -178,7 +187,7 @@ def call(task_class: str, prompt: str) -> dict:
     primary = r["primary"]
     failed = []
     for i, model in enumerate(chain):
-        ok, out = attempt(model, None, prompt)
+        ok, out = attempt(model, None, prompt, max_tokens=max_tokens)
         record_receipt(task_class, model, model != primary,
                        out.get("cost_usd", 0.0), out["latency_ms"],
                        ok, out.get("provider", ""))
@@ -196,10 +205,11 @@ def main():
     ap = argparse.ArgumentParser(description="Gateway call with 403/5xx fallback walking across Vercel + Cloudflare Workers AI.")
     ap.add_argument("task_class", help="scout/review/bulk/code/webdesign/hard-reasoning/vision/ultrabrain/content")
     ap.add_argument("prompt")
+    ap.add_argument("--max-tokens", type=int, default=4096, help="Completion budget (default 4096 so reasoning models do not truncate)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     try:
-        out = call(args.task_class, args.prompt)
+        out = call(args.task_class, args.prompt, max_tokens=args.max_tokens)
     except (RuntimeError, ValueError, FileNotFoundError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
