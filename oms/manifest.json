@@ -46,6 +46,10 @@
       "role": "generate ~/.omo/omo.jsonc from the schema"
     },
     {
+      "path": "fleet/gen_slim_preset.py",
+      "role": "generate the canonical oms-routed OmO-slim preset from the schema (orchestrator=primary_model, oracle=hard-reasoning, explorer=scout, designer=design, fixer=code); --check fails on drift; leaves hand-tuned presets untouched"
+    },
+    {
       "path": "fleet/credit_watchdog.py",
       "role": "Token Pass per-key spend watchdog"
     },

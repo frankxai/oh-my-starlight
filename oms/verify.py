@@ -196,6 +196,26 @@ def main() -> None:
         except (json.JSONDecodeError, AttributeError) as exc:
             check("mcps names resolve", False, str(exc))
 
+    # 10. schema -> runtime. This is the link the flywheel was missing: the
+    # schema was the declared source of truth while the harness read a file
+    # nothing regenerated. gen_slim_preset.py maintains one canonical preset
+    # (`oms-routed`) from the schema; drift fails here. Hand-tuned presets are
+    # deliberately exempt, because they encode cost tiers a single mapping
+    # would flatten.
+    gen = ROOT / "fleet" / "gen_slim_preset.py"
+    if not gen.exists():
+        print("[SKIP] schema -> preset in sync - generator absent")
+    else:
+        proc = subprocess.run([sys.executable, str(gen), "--check"],
+                              capture_output=True, text=True)
+        tail = (proc.stdout.strip().splitlines() or [""])[-1]
+        check("schema -> preset in sync", proc.returncode == 0, tail)
+
+    # 11. battery covers the design and content classes. Without this the gate
+    # would keep passing while OmS could only route code honestly.
+    for name in ("design-a11y", "design-type", "content-voice", "content-claims"):
+        check(f"battery has {name}", name in harness_eval.TASKS, name)
+
     print()
     if FAILS:
         print(f"NOT RELEASABLE: {len(FAILS)} check(s) failed: {FAILS}")
