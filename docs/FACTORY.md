@@ -154,6 +154,43 @@ bigger than it looks because the two configs use different role vocabularies
 | Battery design and content classes | Only code classes exist (22 tasks) | Next build lane; until then OmS cannot route a designer honestly |
 | Cross-harness receipts | `cross_harness.py` reads one ledger | Adapters exist for claude/codex/grok but are not wired |
 
+## 7. Capability layering, as built
+
+Four independent layers, verified against `oh-my-opencode-slim.schema.json`.
+
+**L1 codemode, on every server.** Reachable through `search`, schemas not
+resident. A 3053-tool server costs about a line. This is why nothing is deleted.
+
+**L2 disabled, the parking brake.** Not started at all. Six or seven parked is
+healthy. Park for: auth not done, a local process you do not want idle, or
+something a role must never hold.
+
+**L3 per-agent scope** via `agents.<name>.mcps` and `presets.<p>.agents.<name>.mcps`.
+Measured scopes now live:
+
+| Role | Servers |
+|---|---|
+| verifier, scout | context7, starlight-fleet-v4, starlight-tool-plane |
+| design-critic | refero, context7 |
+| oracle | context7, starlight-fleet-v4 |
+| explorer | context7, starlight-fleet-v4, starlight-tool-plane |
+| designer | refero, context7, figma, browseros-neo, v0 |
+| fixer | context7, cloudflare-docs, cloudflare-agents |
+| copy, content-editor, prd, slicer | none |
+
+The **orchestrator is not scoped** and must not be: it is the main session, so a
+scope there strips tools from the primary agent. It inherits everything.
+
+**L4 preset bundles.** Because `mcps` is also valid per preset, switching preset
+switches the tool surface per role. That is task-level activation without
+touching global config.
+
+Operated by `oms/capability.py` (and `/cap`) for L1 and L2, and
+`oms/scope_capabilities.py` for L3 and L4. Both dry-run by default, both validate
+names against `mcp.servers`, and `verify.py` fails if any scope names a server
+that does not exist. An unmatched name is the dangerous case: the role looks
+scoped and the capability silently never loads.
+
 ## 8. What not to do
 
 - Do not mirror Codex's 32 MCPs here. Injection cost exceeds the return.
