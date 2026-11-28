@@ -139,12 +139,12 @@
     },
     "code": {
       "description": "Everyday coding, edits, refactoring, docs",
-      "primary": "vercel/deepseek/deepseek-v4.1-flash",
+      "primary": "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
       "variant": null,
       "fallbacks": [
-        "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-        "vercel/zai/glm-5.3",
+        "vercel/deepseek/deepseek-v4.1-flash",
         "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
+        "vercel/zai/glm-5.3",
         "opencode/deepseek-v4.1-flash-free"
       ],
       "cost_ceiling_usd": 0.5,
@@ -183,10 +183,10 @@
     },
     "content": {
       "description": "Customer-facing writing: blog posts, landing copy, SEO, newsletters, social captions",
-      "primary": "vercel/deepseek/deepseek-v4.1-flash",
+      "primary": "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
       "variant": null,
       "fallbacks": [
-        "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
+        "vercel/deepseek/deepseek-v4.1-flash",
         "vercel/zai/glm-5.3",
         "cloudflare-workers-ai/@cf/google/gemma-4-26b-a4b-it",
         "opencode/deepseek-v4.1-flash-free"
@@ -196,10 +196,10 @@
     },
     "webdesign": {
       "description": "UI/UX/AX architecture, design systems, anti-slop HTML/CSS/Next.js builds",
-      "primary": "vercel/zai/glm-5.3",
+      "primary": "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
       "variant": "high",
       "fallbacks": [
-        "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
+        "vercel/zai/glm-5.3",
         "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
         "vercel/deepseek/deepseek-v4.1-flash"
       ],
@@ -312,13 +312,17 @@
     {
       "ts": "2026-11-28",
       "change": "Added cloudflare_workers_ai ($1,000 startup allocation / $10k pool), webdesign task class, and {file:...} credential resolution in gateway_call.py."
+    },
+    {
+      "ts": "2026-11-28",
+      "change": "Upgraded cloudflare_workers_ai allocation to $2,500 ($2,000 soft alert) and switched code/content/webdesign/bulk primaries to CF-first with Vercel Token Pass fallback."
     }
   ],
   "cloudflare_workers_ai": {
-    "startup_credit_allocation_usd": 1000,
+    "startup_credit_allocation_usd": 2500,
     "total_startup_pool_usd": 10000,
-    "soft_alert_usd": 750,
-    "hard_cap_usd": 1000,
+    "soft_alert_usd": 2000,
+    "hard_cap_usd": 2500,
     "base_url": "https://api.cloudflare.com/client/v4/accounts/0b5c0d4435bdb220b9ed28efa0a98554/ai/v1",
     "base_url_env": "CLOUDFLARE_ACCOUNT_ID",
     "models": {
