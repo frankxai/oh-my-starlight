@@ -162,6 +162,40 @@ def main() -> None:
                   f"live without codemode (schemas resident): {resident}" if resident
                   else f"{len(servers)} servers, {len(parked)} parked")
 
+    # 9. Every name in any agent's `mcps` list must be a configured server.
+    # An unmatched name silently blinds that role: it looks scoped, and the
+    # capability it was promised never loads. Caught for real when gh_grep was
+    # referenced but is not in opencode.json's servers.
+    slim_p = Path.home() / ".config" / "opencode" / "oh-my-opencode-slim.json"
+    oc_p = Path.home() / ".config" / "opencode" / "opencode.json"
+    if not (slim_p.exists() and oc_p.exists()):
+        print("[SKIP] mcps names resolve - no slim/opencode config on this machine")
+    else:
+        try:
+            oc_mcp = (json.loads(oc_p.read_text(encoding="utf-8")).get("mcp") or {})
+            srv_obj = oc_mcp.get("servers")
+            configured = (set(srv_obj) if isinstance(srv_obj, dict)
+                          else {k for k, v in oc_mcp.items() if isinstance(v, dict)})
+            slimj = json.loads(slim_p.read_text(encoding="utf-8"))
+            bad = []
+            blocks = [("agents", slimj.get("agents") or {})]
+            for pn, pv in (slimj.get("presets") or {}).items():
+                if isinstance(pv, dict):
+                    am = pv.get("agents") if isinstance(pv.get("agents"), dict) else pv
+                    blocks.append((pn, am))
+            for where, block in blocks:
+                for agent, entry in block.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    for name in entry.get("mcps") or []:
+                        if name not in configured:
+                            bad.append(f"{where}/{agent}:{name}")
+            check("mcps names resolve", not bad,
+                  f"not a configured server: {bad[:8]}" if bad
+                  else f"{len(configured)} servers")
+        except (json.JSONDecodeError, AttributeError) as exc:
+            check("mcps names resolve", False, str(exc))
+
     print()
     if FAILS:
         print(f"NOT RELEASABLE: {len(FAILS)} check(s) failed: {FAILS}")
