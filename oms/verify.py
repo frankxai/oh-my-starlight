@@ -96,6 +96,74 @@ def main() -> None:
         check("gen_omo_config output in sync", ok,
               f"primary={primary} missing from {omo}" if not ok else "")
 
+    # 6. live OmO-slim presets carry no context-budget defect. Install state,
+    # like check 5: skip on a machine without the wiring. skills ["*"] pulls the
+    # whole catalog into the orchestrator on every turn, which is the one defect
+    # that costs money on every single call rather than once.
+    slim_path = Path.home() / ".config" / "opencode" / "oh-my-opencode-slim.json"
+    if not slim_path.exists():
+        print("[SKIP] slim presets free of ['*'] - no oh-my-opencode-slim.json on this machine")
+    else:
+        try:
+            slim = json.loads(slim_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            check("slim presets parse", False, str(exc))
+            slim = None
+        if slim is not None:
+            offenders = []
+            for pname, preset in (slim.get("presets") or {}).items():
+                for agent, av in preset.items():
+                    if (av or {}).get("skills") == ["*"]:
+                        offenders.append(f"{pname}/{agent}")
+            for agent, av in (slim.get("agents") or {}).items():
+                if (av or {}).get("skills") == ["*"]:
+                    offenders.append(f"agent:{agent}")
+            check("slim presets free of ['*']", not offenders,
+                  f"loads the whole catalog: {offenders}" if offenders
+                  else f"{len(slim.get('presets') or {})} presets")
+
+    # 7. receipt path resolution. Deterministic, no network: reproduces the two
+    # pre-patch defects (a backslash env path made mkdir throw and the catch
+    # swallowed the receipt; a relative default scattered one ledger per cwd).
+    import subprocess
+    selftest = ROOT / "oms" / "receipt_path_selftest.js"
+    if not selftest.exists():
+        print("[SKIP] receipt path selftest - not present")
+    else:
+        proc = subprocess.run(["node", str(selftest)], capture_output=True, text=True)
+        last = (proc.stdout.strip().splitlines() or [""])[-1]
+        check("receipt path resolves", proc.returncode == 0, last)
+
+    # 8. live MCP layout: ONLY flag entries that cannot be a server at all.
+    # Corrected 2026-11-28: `mcp.servers.<name>` is valid OpenCode grouping -
+    # browseros-neo lives there and loads with 25 tools. An earlier version of
+    # this check called that nesting a defect and would have failed a working
+    # config. A dict of url/command dicts is therefore NOT an error; only a
+    # non-dict entry, or a dict with neither url, command nor nested servers, is.
+    if not (Path.home() / ".config" / "opencode" / "opencode.json").exists():
+        print("[SKIP] mcp layout valid - no opencode.json on this machine")
+    else:
+        cfg_path = Path.home() / ".config" / "opencode" / "opencode.json"
+        try:
+            mcp = (json.loads(cfg_path.read_text(encoding="utf-8")).get("mcp") or {})
+        except json.JSONDecodeError as exc:
+            check("mcp layout valid", False, f"opencode.json does not parse: {exc}")
+            mcp = None
+        if mcp is not None:
+            malformed = []
+            for key, val in mcp.items():
+                if not isinstance(val, dict):
+                    malformed.append(f"{key}: not an object")
+                    continue
+                if "url" in val or "command" in val:
+                    continue  # a server
+                if val and all(isinstance(v, dict) and ("url" in v or "command" in v)
+                               for v in val.values()):
+                    continue  # a server group (mcp.servers is valid)
+                malformed.append(f"{key}: no url, command or nested server")
+            check("mcp layout valid", not malformed,
+                  f"malformed: {malformed}" if malformed else f"{len(mcp)} entries")
+
     print()
     if FAILS:
         print(f"NOT RELEASABLE: {len(FAILS)} check(s) failed: {FAILS}")

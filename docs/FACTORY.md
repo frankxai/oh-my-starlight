@@ -1,0 +1,157 @@
+# The Factory
+
+How capability is distributed across three harnesses, what each factory costs,
+and how to activate one. Measured, not asserted; every number here has a command
+beside it.
+
+    python oms/audit_slim_presets.py     # live preset health
+    python oms/verify.py                 # package gate
+
+## 1. The one rule
+
+**Do not duplicate a capability into a harness that reaches it worse. Route to
+the harness that already holds the credential.**
+
+Codex holds the connector estate. Claude Code holds the design and craft packs
+plus a live Figma session. OpenCode holds orchestration, local execution, the
+eval battery and the receipt plane. Duplicating all three into all three triples
+the context cost and fixes nothing.
+
+| | Codex | Claude Code | OpenCode |
+|---|---|---|---|
+| MCP servers | 31 | 9 + claude.ai connectors | 13 live, 3 disabled |
+| Plugins | 119 | 20 | 3 |
+| Skills reachable | own set | 424 | 827 across five roots |
+| Figma | curated plugin | connector, 23 uses | needs token |
+| v0 | yes | yes | wired, key present |
+| Google Drive / Gmail / Calendar | yes | connector | no, route to Codex |
+| Cloudflare | 5 MCPs | via plugins | docs + agents + account ops |
+| Native image gen | yes | yes | yes, via Vercel gateway |
+| Native video gen | no | no | no |
+
+## 2. Token economy
+
+The dominant cost on this machine is not tokens spent thinking. It is tokens
+spent *describing tools the turn will never use*.
+
+Measured 2026-11-28: **827 distinct skill names** resolve across five roots
+(`~/.config/opencode/skills`, `skills-library`, `~/.agents/skills`,
+`~/.claude/skills`, and the two plugin-shipped dirs in the npm cache). Every
+preset set `orchestrator.skills = ["*"]`, so all 827 descriptions entered the
+window on every turn, in all 12 presets. That is 12 independent instances of the
+same defect, and it cost money on every call rather than once.
+
+The fix is role-scoping, not deletion. The orchestrator now loads six skills
+(`skill-router`, `writing-plans`, `dispatching-parallel-agents`,
+`verification-planning`, `pstack-principles`, `todo-discipline`) because its job
+is to decide and dispatch, never to implement. Specialists keep 1-3 skills each,
+chosen for the job in front of them.
+
+Second economy: **model tiering by task class.** Mechanical work runs on flash
+models; judgement runs on the strongest available. The presets already encode
+this. `cf-software-factory` puts deepseek-v4.1-flash-1017 on build and kimi-k3.1-pro
+on review, which is the correct split: cheap hands, expensive eyes.
+
+Third: **MCP surface.** Each MCP server injects tool definitions for the whole
+session. Three changes landed: add `v0`, enable `cloudflare`, enable
+`browseros-neo`. A 31-server mirror of Codex would have cost more context than
+the capability returned.
+
+A correction worth keeping, because the first diagnosis was wrong. `browseros-neo`
+kept reappearing under a nested `mcp.servers` key, and that was read as a
+mangling bug: two scripts were written to "repair" it and a `verify.py` check was
+added that failed on the nesting. The nesting is **valid OpenCode server grouping**
+and the server was loading the whole time — `browseros-neo` answers with 25 tools
+and a live `tabs` listing. The check, the scripts and the claim were all removed.
+The lesson is in the method: `tabs action="list"` settled it in one call, and
+that call should have come before the repair, not after.
+
+## 3. The three factories
+
+| Preset | Outcome | Cheap lane | Expensive lane |
+|---|---|---|---|
+| `cf-software-factory` | shipped code | deepseek-v4.1-flash-1017 (CF) | kimi-k3.1-pro oracle |
+| `webdesign-factory` | a surface | deepseek flash fixer | glm-5.3 designer, kimi oracle |
+| `content-factory` | published prose | deepseek-v4.1-flash-fast | kimi oracle |
+
+What distinguishes them is not the model names. It is **which skills the
+specialists carry**. A content factory whose fixer carries `test-driven-development`
+is a software factory with a different price tag.
+
+## 4. Activation
+
+Two commands.
+
+- **`/factory`** runs one bounded cycle in the current preset: read state, name
+  one outcome and its done-when command, dispatch lanes with owners and scopes,
+  reconcile, verify once through `verifier`, close with made / verified /
+  proposed. It refuses to dispatch work whose done-when is not a command.
+- **`/factory-switch <preset>`** proves the target preset clean, then activates
+  it. The harness reads the preset at start, so a switch is only real after a
+  restart. The command says so rather than implying otherwise.
+
+The agents that do the work are defined at top level in
+`oh-my-opencode-slim.json` and are therefore live under every preset:
+`verifier`, `scout`, `copy`, `prd`, `slicer`, `design-critic`, `content-editor`,
+plus the five preset roles `orchestrator`, `oracle`, `explorer`, `designer`,
+`fixer`.
+
+`verifier` is the maker-checker instrument. It is not a review step to skip when
+the work looks fine; a change verified by its author is unverified.
+
+## 5. Which MCP, when, and why
+
+| Need | Reach for | Why not the alternative |
+|---|---|---|
+| Prompt to component | `v0` | Faster than describing a design system to a code model |
+| Design file to code | `figma` (blocked: no token) | Penny-perfect spacing beats reverse-engineering a screenshot |
+| Account operations, bindings, builds | `cloudflare` | `cf-cli` and `wrangler` cover the same surface with fewer injected tools; use them unless you need live account queries |
+| Visual QA, live browser | `browseros-neo` | Playwright is fine locally; a real signed-in browser is not replaceable |
+| Library and framework truth | `context7` | Training memory is stale by definition |
+| Repo state, PRs, issues | `gh` CLI | Already installed, no injection cost |
+| Image generation | `experimental_image_generate` | Native, no MCP detour, 7+ models on the Vercel gateway |
+| Video | HyperFrames first | Composition and render, not generation: repeatable and cheap |
+
+Higgsfield stays gated behind `/hf-plan` per the estate contract. Video
+*generation* has no native path in this harness; treating a composition pipeline
+as a generation pipeline is the mistake to avoid.
+
+## 6. The loop, and what is actually measured
+
+`fleet/routing.schema.json` is the source of truth. The intended flywheel:
+
+    measure (22-task battery) -> remember (memory cards) -> propose
+    (weekly routing diff) -> human approves -> schema changes -> presets regenerate
+
+**State 2026-11-28: the flywheel has never turned.** `~/.omo/` did not exist,
+`fleet/receipts/` was empty, and `gen_omo_config.py` writes `~/.omo/omo.jsonc`
+while this harness reads `~/.config/opencode/oh-my-opencode-slim.json`. Two
+separate breaks. The receipt break is fixed in `oms/opencode-plugin/index.ts`
+(absolute default path, `dirname` instead of a `lastIndexOf("/")` expression that
+returned `""` for backslash paths and made the catch swallow every row). Proof:
+`node oms/receipt_path_selftest.js`.
+
+The generator break is **not** fixed. Until `gen_omo_config.py` emits the slim
+presets, or the presets are retired in favour of the full OmO config, schema
+edits do not reach the running system. That is the next piece of work, and it is
+bigger than it looks because the two configs use different role vocabularies
+(`sisyphus`/`hephaestus` versus `orchestrator`/`fixer`).
+
+## 7. Open items
+
+| Item | Blocker | Owner |
+|---|---|---|
+| Receipts accumulating | Restart required; plugin fix ships in the next session | Frank restarts |
+| Figma | No `FIGMA_TOKEN` on this machine | Frank signs in once, then flip `disabled` |
+| Google Drive / Docs / Sheets | OAuth; Codex already holds it | Route to Codex, do not re-wire |
+| Schema to preset generation | Role vocabulary mismatch | Next build lane |
+| Battery design and content classes | Only code classes exist (22 tasks) | Next build lane; until then OmS cannot route a designer honestly |
+| Cross-harness receipts | `cross_harness.py` reads one ledger | Adapters exist for claude/codex/grok but are not wired |
+
+## 8. What not to do
+
+- Do not mirror Codex's 32 MCPs here. Injection cost exceeds the return.
+- Do not add skills to the orchestrator. It dispatches; it does not implement.
+- Do not trust a receipt table you have not seen append a row.
+- Do not activate a preset the audit has not proved clean.
+- Do not let the author verify the work. `verifier` exists for that reason.

@@ -1,5 +1,7 @@
 ﻿import { Plugin } from "@opencode/plugin"
 import { appendFile, mkdir } from "node:fs/promises"
+import { homedir } from "node:os"
+import { dirname, isAbsolute, join } from "node:path"
 
 // Starlight receipts plugin (OmS L3, Phase 1 auto-capture).
 // One receipt per completed agent-loop model step (session.step.started/.ended),
@@ -15,15 +17,26 @@ import { appendFile, mkdir } from "node:fs/promises"
 // (append full event shapes to opencode_events_raw.jsonl; keep off in normal use).
 // Paths: STARLIGHT_RECEIPTS_PATH / STARLIGHT_RECEIPT_DEBUG_PATH override the
 // defaults (used by sanitized template installs; unset = Starlight defaults).
+//
+// The default is ABSOLUTE on purpose. A relative default resolved against the
+// harness cwd, so every session that started in a different directory wrote its
+// own receipts file and the fleet ledger never accumulated a single row.
 
-const RECEIPTS_PATH = process.env.STARLIGHT_RECEIPTS_PATH
-  || "receipts/opencode.jsonl"
-const RAW_PATH = process.env.STARLIGHT_RECEIPT_DEBUG_PATH
-  || "receipts/opencode_events_raw.jsonl"
+const RECEIPTS_DIR = join(homedir(), ".starlight", "receipts")
+
+function resolvePath(envValue: string | undefined, fallback: string): string {
+  const raw = envValue || join(RECEIPTS_DIR, fallback)
+  return isAbsolute(raw) ? raw : join(RECEIPTS_DIR, raw)
+}
+
+const RECEIPTS_PATH = resolvePath(process.env.STARLIGHT_RECEIPTS_PATH, "opencode.jsonl")
+const RAW_PATH = resolvePath(process.env.STARLIGHT_RECEIPT_DEBUG_PATH, "opencode_events_raw.jsonl")
 
 async function safeAppend(path: string, line: string) {
   try {
-    await mkdir(path.substring(0, path.lastIndexOf("/")), { recursive: true })
+    // dirname, not lastIndexOf("/"): on a Windows path the old expression
+    // returned "", mkdir("") threw, and the catch swallowed every receipt.
+    await mkdir(dirname(path), { recursive: true })
     await appendFile(path, line + "\n", "utf8")
   } catch {
     // never break the harness over telemetry

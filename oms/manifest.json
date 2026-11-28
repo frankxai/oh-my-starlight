@@ -224,6 +224,30 @@
     {
       "path": "jev/tests/mcp.test.mjs",
       "role": "jev: MCP tool definitions, keyless behaviour, missing-SDK path"
+    },
+    {
+      "path": "oms/audit_slim_presets.py",
+      "role": "audit live OmO-slim presets: every model ref resolves to an enabled provider/model, every skill name exists in one of the five skill roots, and skills ['*'] is reported as a context-budget defect"
+    },
+    {
+      "path": "oms/fix_slim_presets.py",
+      "role": "replace orchestrator skills ['*'] with a 6-skill routing set, repair invalid skill names, drop what still does not resolve; dry-run by default"
+    },
+    {
+      "path": "oms/wire_factory_mcps.py",
+      "role": "idempotent factory MCP wiring into opencode.json; enables only what can authenticate on this machine and reports what needs a token"
+    },
+    {
+      "path": "oms/set_preset.py",
+      "role": "switch the active OmO preset after proving it clean; --list shows presets and the current one"
+    },
+    {
+      "path": "oms/receipt_path_selftest.js",
+      "role": "proves the two pre-patch receipt-path defects (backslash env path dropped by the substring/ lastIndexOf expression, relative default scattering one ledger per cwd) and that the patched resolver fixes both"
+    },
+    {
+      "path": "docs/FACTORY.md",
+      "role": "operating doctrine: harness capability split, the 827-skill token finding, the three factory presets, activation commands, which MCP when, and the honest state of the OmS loop"
     }
   ],
   "entry_commands": [
@@ -241,6 +265,11 @@
     "python fleet/weekly_routing_review.py",
     "python fleet/memory_bridge.py [--check]",
     "python oms/verify.py",
+    "python oms/audit_slim_presets.py          # exit 1 on any unresolvable model or skill, or skills ['*']",
+    "python oms/fix_slim_presets.py [--write]  # repair the live presets",
+    "python oms/wire_factory_mcps.py [--write] # wire the factory MCPs",
+    "python oms/set_preset.py --list           # presets + the active one",
+    "python oms/set_preset.py <preset> --write # switch, restart the harness to apply",
     "node jev/src/cli.mjs check",
     "node jev/src/cli.mjs decide --state jev/examples/state.json --questions jev/examples/questions.json --policy review-gate",
     "node jev/src/mcp.mjs",
