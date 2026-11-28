@@ -74,6 +74,10 @@
       "role": "package release gate (files, schema-battery parity, selftest, route smoke, config sync)"
     },
     {
+      "path": "oms/gen_slim_presets.py",
+      "role": "sync/audit oh-my-opencode-slim.json factory presets and zero-ghost skill invariants from routing.schema.json"
+    },
+    {
       "path": "fleet/ROUTING-BRAIN.md",
       "role": "operating docs"
     },
