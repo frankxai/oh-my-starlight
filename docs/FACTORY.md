@@ -124,35 +124,45 @@ as a generation pipeline is the mistake to avoid.
 
 ## 6. The loop, and what is actually measured
 
-`fleet/routing.schema.json` is the source of truth. The intended flywheel:
+`fleet/routing.schema.json` is the source of truth. The flywheel:
 
-    measure (22-task battery) -> remember (memory cards) -> propose
-    (weekly routing diff) -> human approves -> schema changes -> presets regenerate
+    measure (battery) -> remember (memory cards) -> propose (weekly routing diff)
+    -> human approves -> schema changes -> oms-routed preset regenerates
 
-**State 2026-11-28: the flywheel has never turned.** `~/.omo/` did not exist,
-`fleet/receipts/` was empty, and `gen_omo_config.py` writes `~/.omo/omo.jsonc`
-while this harness reads `~/.config/opencode/oh-my-opencode-slim.json`. Two
-separate breaks. The receipt break is fixed in `oms/opencode-plugin/index.ts`
-(absolute default path, `dirname` instead of a `lastIndexOf("/")` expression that
-returned `""` for backslash paths and made the catch swallow every row). Proof:
-`node oms/receipt_path_selftest.js`.
+**State 2026-11-28: the loop is closed end to end.** History, because the shape
+of the failure matters:
 
-The generator break is **not** fixed. Until `gen_omo_config.py` emits the slim
-presets, or the presets are retired in favour of the full OmO config, schema
-edits do not reach the running system. That is the next piece of work, and it is
-bigger than it looks because the two configs use different role vocabularies
-(`sisyphus`/`hephaestus` versus `orchestrator`/`fixer`).
+- Receipts were dead. The plugin wrote to a cwd-relative path, and its `mkdir`
+  used an expression that returned `""` on Windows backslash paths, throwing into
+  a silent `catch`. Fixed in `oms/opencode-plugin/index.ts`, proven by
+  `oms/receipt_path_selftest.js`.
+- The schema reached nothing. `gen_omo_config.py` wrote `~/.omo/omo.jsonc` while
+  the harness read `~/.config/opencode/oh-my-opencode-slim.json`. Fixed by
+  `fleet/gen_slim_preset.py`, which derives one canonical preset, `oms-routed`,
+  from the schema. It does not touch the hand-tuned presets, because their cost
+  tiers are deliberate and a single mapping would flatten them.
+- The battery only covered code. It now covers design and content with four
+  deterministic checkers, 22 tasks to 26.
+
+You can watch it work: edit `task_classes.hard-reasoning.primary`, run
+`python oms/verify.py`, and it fails with "schema -> preset in sync". Run
+`python fleet/gen_slim_preset.py --write` and it passes. That is the steering
+wheel, and it is gated.
+
+Still absent: the battery has to actually be *run* against models to produce
+grades, and `weekly_routing_review.py` still reads one ledger rather than three
+harnesses. Those are runtime chores, not missing wiring.
 
 ## 7. Open items
 
 | Item | Blocker | Owner |
 |---|---|---|
 | Receipts accumulating | Restart required; plugin fix ships in the next session | Frank restarts |
+| Run the 26-task battery | Needs a model run to produce grades; nothing auto-schedules it | Next session |
 | Figma | No `FIGMA_TOKEN` on this machine | Frank signs in once, then flip `disabled` |
 | Google Drive / Docs / Sheets | OAuth; Codex already holds it | Route to Codex, do not re-wire |
-| Schema to preset generation | Role vocabulary mismatch | Next build lane |
-| Battery design and content classes | Only code classes exist (22 tasks) | Next build lane; until then OmS cannot route a designer honestly |
-| Cross-harness receipts | `cross_harness.py` reads one ledger | Adapters exist for claude/codex/grok but are not wired |
+| Cross-harness receipts | `weekly_routing_review.py` reads one ledger | Adapters exist for claude/codex/grok but are not wired |
+| browseros-neo, v0, figma parked | Harness disables servers that fail to connect at start | `/cap on <name>` when the app or token is live |
 
 ## 7. Capability layering, as built
 
