@@ -19,7 +19,7 @@ the context cost and fixes nothing.
 
 | | Codex | Claude Code | OpenCode |
 |---|---|---|---|
-| MCP servers | 31 | 9 + claude.ai connectors | 13 live, 3 disabled |
+| MCP servers | 31 | 9 + claude.ai connectors | 16 configured, 10 live |
 | Plugins | 119 | 20 | 3 |
 | Skills reachable | own set | 424 | 827 across five roots |
 | Figma | curated plugin | connector, 23 uses | needs token |
@@ -52,19 +52,25 @@ models; judgement runs on the strongest available. The presets already encode
 this. `cf-software-factory` puts deepseek-v4.1-flash-1017 on build and kimi-k3.1-pro
 on review, which is the correct split: cheap hands, expensive eyes.
 
-Third: **MCP surface.** Each MCP server injects tool definitions for the whole
-session. Three changes landed: add `v0`, enable `cloudflare`, enable
-`browseros-neo`. A 31-server mirror of Codex would have cost more context than
-the capability returned.
+Third: **MCP surface, and the correction to my own first advice.** An earlier
+draft of this document said to drop `cloudflare` (3053 tools) and `railway` (113)
+to save context. That was wrong for this harness. The config migrated to
+`mcp.servers.<name>` with a `codemode` flag on every entry, and under codemode a
+server's tools are reachable through `search` while its schemas stay out of the
+prompt. A 3053-tool server costs roughly one line, not 3053 schemas.
 
-A correction worth keeping, because the first diagnosis was wrong. `browseros-neo`
-kept reappearing under a nested `mcp.servers` key, and that was read as a
-mangling bug: two scripts were written to "repair" it and a `verify.py` check was
-added that failed on the nesting. The nesting is **valid OpenCode server grouping**
-and the server was loading the whole time — `browseros-neo` answers with 25 tools
-and a live `tabs` listing. The check, the scripts and the claim were all removed.
-The lesson is in the method: `tabs action="list"` settled it in one call, and
-that call should have come before the repair, not after.
+So the model is: **configure everything, park what should not run, reach the rest
+on demand.** Three independent switches:
+
+| Switch | Meaning | When |
+|---|---|---|
+| `codemode: true` | reachable via search, near-zero resident cost | the default for everything |
+| `disabled: true` | not loaded at all | would fail auth, costs money idle, or exposes something a role should not have |
+| `agents.*.mcps` | which servers one agent may see | a role must not reach it at all |
+
+Measured 2026-11-28: 16 servers configured, 10 live, 0 live without codemode.
+There is no reason to delete a server to save context; deleting loses capability
+and saves almost nothing. `oms/capability.py` and `/cap` operate the switches.
 
 ## 3. The three factories
 

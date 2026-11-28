@@ -242,6 +242,10 @@
       "role": "switch the active OmO preset after proving it clean; --list shows presets and the current one"
     },
     {
+      "path": "oms/capability.py",
+      "role": "MCP switchboard: list/on/off/codemode/audit across mcp.servers, tolerating both the nested and flat layout; audit fails when a live server is missing codemode"
+    },
+    {
       "path": "oms/receipt_path_selftest.js",
       "role": "proves the two pre-patch receipt-path defects (backslash env path dropped by the substring/ lastIndexOf expression, relative default scattering one ledger per cwd) and that the patched resolver fixes both"
     },

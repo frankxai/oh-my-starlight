@@ -134,35 +134,33 @@ def main() -> None:
         last = (proc.stdout.strip().splitlines() or [""])[-1]
         check("receipt path resolves", proc.returncode == 0, last)
 
-    # 8. live MCP layout: ONLY flag entries that cannot be a server at all.
-    # Corrected 2026-11-28: `mcp.servers.<name>` is valid OpenCode grouping -
-    # browseros-neo lives there and loads with 25 tools. An earlier version of
-    # this check called that nesting a defect and would have failed a working
-    # config. A dict of url/command dicts is therefore NOT an error; only a
-    # non-dict entry, or a dict with neither url, command nor nested servers, is.
-    if not (Path.home() / ".config" / "opencode" / "opencode.json").exists():
-        print("[SKIP] mcp layout valid - no opencode.json on this machine")
+    # 8. live MCP servers must run under codemode, or their tool schemas are
+    # resident in every prompt. This is the only MCP property worth gating: a
+    # codemode server costs about a line, a non-codemode one costs its whole
+    # schema. Parked servers are fine; live-but-resident is the defect.
+    oc = Path.home() / ".config" / "opencode" / "opencode.json"
+    if not oc.exists():
+        print("[SKIP] mcp codemode - no opencode.json on this machine")
     else:
-        cfg_path = Path.home() / ".config" / "opencode" / "opencode.json"
         try:
-            mcp = (json.loads(cfg_path.read_text(encoding="utf-8")).get("mcp") or {})
+            mcp = (json.loads(oc.read_text(encoding="utf-8")).get("mcp") or {})
         except json.JSONDecodeError as exc:
-            check("mcp layout valid", False, f"opencode.json does not parse: {exc}")
+            check("mcp codemode", False, f"opencode.json does not parse: {exc}")
             mcp = None
         if mcp is not None:
-            malformed = []
-            for key, val in mcp.items():
-                if not isinstance(val, dict):
-                    malformed.append(f"{key}: not an object")
-                    continue
-                if "url" in val or "command" in val:
-                    continue  # a server
-                if val and all(isinstance(v, dict) and ("url" in v or "command" in v)
-                               for v in val.values()):
-                    continue  # a server group (mcp.servers is valid)
-                malformed.append(f"{key}: no url, command or nested server")
-            check("mcp layout valid", not malformed,
-                  f"malformed: {malformed}" if malformed else f"{len(mcp)} entries")
+            servers = mcp.get("servers")
+            if not (isinstance(servers, dict) and servers
+                    and all(isinstance(v, dict) for v in servers.values())):
+                servers = {k: v for k, v in mcp.items() if isinstance(v, dict)}
+            resident, parked = [], []
+            for name, v in servers.items():
+                if v.get("disabled") is True:
+                    parked.append(name)
+                elif v.get("codemode") is not True:
+                    resident.append(name)
+            check("mcp codemode", not resident,
+                  f"live without codemode (schemas resident): {resident}" if resident
+                  else f"{len(servers)} servers, {len(parked)} parked")
 
     print()
     if FAILS:
