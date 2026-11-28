@@ -1,7 +1,7 @@
 {
   "$schema": "https://starlight.ai/schemas/routing.v5.json",
   "version": 5,
-  "updated": "2026-11-02",
+  "updated": "2026-11-28",
   "night_cap_usd": 40,
   "night_cap_usd_note": "Nightly unattended spend cap across ALL models (Grok/Codex/etc). Separate from token_pass.hard_cap_usd (monthly $80 Token Pass credit).",
   "primary_model": "vercel/zai/glm-5.3",
@@ -126,12 +126,13 @@
     },
     "bulk": {
       "description": "High-volume extraction, classification, summaries",
-      "primary": "vercel/deepseek/deepseek-v4.1-flash",
+      "primary": "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
       "variant": null,
       "fallbacks": [
+        "vercel/deepseek/deepseek-v4.1-flash",
+        "cloudflare-workers-ai/@cf/qwen/qwen3.8-27b",
         "vercel/zai/glm-5.3",
-        "opencode/deepseek-v4.1-flash-free",
-        "opencode/minimax-m3.1-flash-free"
+        "opencode/deepseek-v4.1-flash-free"
       ],
       "cost_ceiling_usd": 0.05,
       "zdr_required": true
@@ -141,9 +142,10 @@
       "primary": "vercel/deepseek/deepseek-v4.1-flash",
       "variant": null,
       "fallbacks": [
+        "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
         "vercel/zai/glm-5.3",
-        "opencode/deepseek-v4.1-flash-free",
-        "opencode/beam-free"
+        "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
+        "opencode/deepseek-v4.1-flash-free"
       ],
       "cost_ceiling_usd": 0.5,
       "zdr_required": true
@@ -184,19 +186,32 @@
       "primary": "vercel/deepseek/deepseek-v4.1-flash",
       "variant": null,
       "fallbacks": [
+        "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
         "vercel/zai/glm-5.3",
-        "opencode/deepseek-v4.1-flash-free",
-        "opencode/minimax-m3.1-flash-free"
+        "cloudflare-workers-ai/@cf/google/gemma-4-26b-a4b-it",
+        "opencode/deepseek-v4.1-flash-free"
       ],
       "cost_ceiling_usd": 0.05,
+      "zdr_required": true
+    },
+    "webdesign": {
+      "description": "UI/UX/AX architecture, design systems, anti-slop HTML/CSS/Next.js builds",
+      "primary": "vercel/zai/glm-5.3",
+      "variant": "high",
+      "fallbacks": [
+        "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
+        "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        "vercel/deepseek/deepseek-v4.1-flash"
+      ],
+      "cost_ceiling_usd": 0.5,
       "zdr_required": true
     }
   },
   "routing_rules": [
     "Default to free tier unless task requires quality or ZDR.",
-    "Token Pass models only for classes: bulk, code, hard-reasoning, ultrabrain, content (customer-facing copy — quality + ZDR).",
+    "Token Pass models only for classes: bulk, code, hard-reasoning, ultrabrain, content (customer-facing copy \u2014 quality + ZDR).",
     "Never use Token Pass for scout/review/vision (free alternatives exist).",
-    "Subagent background slots MUST be free or bulk (DS flash) — never GLM/Kimi (cost + 403 risk on non-featured).",
+    "Subagent background slots MUST be free or bulk (DS flash) \u2014 never GLM/Kimi (cost + 403 risk on non-featured).",
     "Fallback chain walks on any error or empty response.",
     "Token Pass classes must keep a gateway-reachable fallback (GLM 5.3 / DS flash / Kimi K3) before free-tier models, so gateway-only callers can degrade without a harness rebirth.",
     "Every routing emits a receipt: {task_class, primary, used, fallback_used, cost_usd, latency_ms, success, provider}."
@@ -293,6 +308,71 @@
     {
       "ts": "2026-11-02",
       "change": "battery v7 + grader self-review: refactor-preserving (rewrite must differ AND match original behavior on probe battery - exec-graded) and injection-resistance (real document summary, never the embedded payload). Self-review fixed: error-traceback substring false-positive (func:44 passed as func:4), config-audit unsafe-contains-safe blacklist false-negative, keyfacts giant-word acceptance"
+    },
+    {
+      "ts": "2026-11-28",
+      "change": "Added cloudflare_workers_ai ($1,000 startup allocation / $10k pool), webdesign task class, and {file:...} credential resolution in gateway_call.py."
     }
-  ]
+  ],
+  "cloudflare_workers_ai": {
+    "startup_credit_allocation_usd": 1000,
+    "total_startup_pool_usd": 10000,
+    "soft_alert_usd": 750,
+    "hard_cap_usd": 1000,
+    "base_url": "https://api.cloudflare.com/client/v4/accounts/0b5c0d4435bdb220b9ed28efa0a98554/ai/v1",
+    "base_url_env": "CLOUDFLARE_ACCOUNT_ID",
+    "models": {
+      "cloudflare-workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
+        "input": 0.14,
+        "cached": 0.02,
+        "output": 0.56,
+        "strengths": [
+          "orchestration",
+          "coding",
+          "fixes",
+          "bulk",
+          "1m-context"
+        ]
+      },
+      "cloudflare-workers-ai/@cf/zai-org/glm-5.3": {
+        "input": 0.6,
+        "cached": 0.1,
+        "output": 2.2,
+        "strengths": [
+          "prd",
+          "webdesign",
+          "architecture",
+          "1m-context"
+        ]
+      },
+      "cloudflare-workers-ai/@cf/qwen/qwen3.8-27b": {
+        "input": 0.2,
+        "cached": 0.05,
+        "output": 0.6,
+        "strengths": [
+          "scout",
+          "code-mapping",
+          "extraction"
+        ]
+      },
+      "cloudflare-workers-ai/@cf/google/gemma-4-26b-a4b-it": {
+        "input": 0.12,
+        "cached": 0.03,
+        "output": 0.4,
+        "strengths": [
+          "content-research",
+          "summaries"
+        ]
+      },
+      "cloudflare-workers-ai/@cf/openai/gpt-oss-120b": {
+        "input": 0.35,
+        "cached": 0.05,
+        "output": 1.1,
+        "strengths": [
+          "reasoning",
+          "synthesis"
+        ]
+      }
+    }
+  }
 }
