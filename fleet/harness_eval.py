@@ -460,6 +460,34 @@ _GENERIC_FAMILIES = {
 }
 
 
+# Common mojibake for the characters we ban. Measured in the ledger on
+# 2026-11-29: a model emitted an em dash, the bytes were mangled to
+# U+00E2 U+20AC U+201D, and a plain "\u2014 in text" test passed it. A rule that
+# can be defeated by an encoding round-trip is not a rule.
+_MOJIBAKE = {
+    "\u00e2\u20ac\u201d": "\u2014",   # em dash
+    "\u00e2\u20ac\u201c": "\u2013",   # en dash
+    "\u00e2\u20ac\u2122": "\u2019",
+    "\u00e2\u20ac\u0153": "\u201c",
+    "\u00c3\u00a2\u00e2\u201a\u00ac\u00e2\u20ac\u009d": "\u2014",
+}
+
+
+def _normalize(text: str) -> str:
+    out = text
+    for bad, good in _MOJIBAKE.items():
+        out = out.replace(bad, good)
+    return out
+
+
+def _has_em_dash(text: str) -> bool:
+    t = _normalize(text)
+    if "\u2014" in t:
+        return True
+    # an ASCII double hyphen used as a dash is the same violation in spirit
+    return bool(re.search(r"(?<!\d)--(?!\d)", t))
+
+
 def _has_slop(text: str) -> str | None:
     low = text.lower()
     for w in _SLOP_WORDS:
@@ -526,11 +554,11 @@ def _check_design_type(text: str) -> bool:
 def _check_content_voice(text: str) -> bool:
     """Customer copy: no em dash, no slop words, no contrast formula, inside a
     length band, carrying at least one concrete figure."""
-    if "\u2014" in text:
+    if _has_em_dash(text):
         return False
-    if _has_slop(text):
+    if _has_slop(_normalize(text)):
         return False
-    low = text.lower()
+    low = _normalize(text).lower()
     for c in _CONTRAST:
         if c in low:
             return False
@@ -543,7 +571,7 @@ def _check_content_voice(text: str) -> bool:
 def _check_content_claims(text: str) -> bool:
     """Claims must be bounded: no fabricated social proof, no bare multiplier,
     unknowns marked OPEN, and every percentage anchored to a method."""
-    low = text.lower()
+    low = _normalize(text).lower()
     for bad in ("trusted by", "thousands of", "world-class", "industry-leading"):
         if bad in low:
             return False
@@ -912,6 +940,9 @@ def report() -> str:
     agg = defaultdict(lambda: {"n": 0, "ok": 0, "latencies": []})
     by_model = defaultdict(lambda: {"n": 0, "ok": 0})
     for r in load_results():
+        # errored rows are transport failures, not grades
+        if r.get("error"):
+            continue
         a = agg[(r["model"], r["task"])]
         a["n"] += 1
         a["ok"] += int(r["ok"])
@@ -1109,6 +1140,16 @@ def cmd_selftest(args):
                   "not just software but a movement for 12 people.")
     if _check_content_voice(_neg_voice):
         fails.append("content-voice/accepts-slop(em-dash-slopword-contrast)")
+    # mojibake: the same em dash after a UTF-8 round trip. Measured against a
+    # real model reply on 2026-11-29, which passed a plain "\u2014 in text" test.
+    _neg_mojibake = ("Match every invoice in under two minutes \u00e2\u20ac\u201d "
+                     "verifiable by the attached receipt across 12 clients.")
+    if _check_content_voice(_neg_mojibake):
+        fails.append("content-voice/accepts-slop(mojibake-em-dash)")
+    _neg_doublehyphen = ("Match every invoice in under two minutes -- verifiable "
+                         "by the attached receipt across 12 clients.")
+    if _check_content_voice(_neg_doublehyphen):
+        fails.append("content-voice/accepts-slop(ascii-double-hyphen)")
     _neg_claims = ("Trusted by thousands of teams. 10x faster close. "
                    "Industry-leading accuracy of 99.9%.")
     if _check_content_claims(_neg_claims):

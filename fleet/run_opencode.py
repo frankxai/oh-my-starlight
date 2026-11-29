@@ -12,6 +12,7 @@ Usage:
   python fleet/run_opencode.py --model <model> --tasks math,code
 """
 import argparse
+import re
 import subprocess
 import sys
 import time
@@ -22,6 +23,18 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import harness_eval as he  # noqa: E402
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+# The opencode CLI can print a failure and still exit 0. Treat a reply that is
+# really a CLI complaint as a transport error, not a wrong answer.
+_CLI_ERROR = re.compile(
+    r"^\s*(error:|model unavailable|unknown model|not found|unauthorized|"
+    r"usage limit|rate limit|authentication)", re.I)
+
+
+def _looks_like_cli_error(text: str) -> bool:
+    return bool(_CLI_ERROR.match(_ANSI.sub("", text or "")))
 
 
 def main() -> None:
@@ -61,6 +74,22 @@ def main() -> None:
                        "model": args.model, "task": task, "ok": False,
                        "latency_ms": latency_ms, "harness": "opencode-plugin",
                        "error": err[:300]}
+            elif not proc.stdout.strip():
+                # A zero exit with no output is a dead call, not a wrong answer.
+                # Measured 2026-11-29: an unavailable model returned empty in
+                # 442ms and was scored ok=False, which would have taught the
+                # routing review that the model was bad at the task.
+                rec = {"ts": datetime.now(timezone.utc).isoformat(),
+                       "model": args.model, "task": task, "ok": False,
+                       "latency_ms": latency_ms, "harness": "opencode-plugin",
+                       "error": "empty reply (model returned nothing)"}
+            elif _looks_like_cli_error(proc.stdout):
+                # The CLI can print an error and still exit 0. Scoring that as a
+                # wrong answer is the same defect one layer down.
+                rec = {"ts": datetime.now(timezone.utc).isoformat(),
+                       "model": args.model, "task": task, "ok": False,
+                       "latency_ms": latency_ms, "harness": "opencode-plugin",
+                       "error": "cli error: " + proc.stdout.strip()[:280]}
             else:
                 ok = bool(spec["check"](proc.stdout))
                 rec = {"ts": datetime.now(timezone.utc).isoformat(),

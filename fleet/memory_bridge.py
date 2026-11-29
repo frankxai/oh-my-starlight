@@ -57,6 +57,11 @@ def build_cards(rows: list[dict]) -> dict:
     for r in rows:
         if r.get("harness") != "gateway" or not r.get("task"):
             continue
+        # A dead call is not evidence about the model. Rows carrying an error
+        # (empty reply, timeout, non-zero exit) are excluded, or routing memory
+        # learns that an unreachable model is incompetent at the task.
+        if r.get("error"):
+            continue
         by_model[r["model"]].append(r)
     cards = {}
     for model, rs in sorted(by_model.items()):

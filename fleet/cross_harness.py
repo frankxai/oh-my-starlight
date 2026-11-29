@@ -30,6 +30,10 @@ def _agg_battery(rows: list[dict]) -> list[dict]:
     for r in rows:
         key = (r.get("harness", "?"), r["model"])
         a = agg[key]
+        # errored rows are transport failures, not grades: counting them would
+        # understate a model's pass rate on tasks it never got to answer
+        if r.get("error"):
+            continue
         a["n"] += 1
         a["ok"] += int(bool(r["ok"]))
         if r.get("latency_ms"):
