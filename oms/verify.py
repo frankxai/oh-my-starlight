@@ -216,6 +216,34 @@ def main() -> None:
     for name in ("design-a11y", "design-type", "content-voice", "content-claims"):
         check(f"battery has {name}", name in harness_eval.TASKS, name)
 
+    # 12. receipt row mapping. The receipts path failed twice silently: a broken
+    # file path, then event names the harness never emits. This asserts the
+    # payload -> row mapping directly, which is the part that was wrong.
+    rr = ROOT / "oms" / "receipt_row_selftest.mjs"
+    if not rr.exists():
+        print("[SKIP] receipt row mapping - selftest absent")
+    else:
+        proc = subprocess.run(["node", str(rr)], capture_output=True, text=True)
+        tail = (proc.stdout.strip().splitlines() or [""])[-1]
+        check("receipt row mapping", proc.returncode == 0, tail)
+
+    # 13. the installed plugin must be the fixed one. opencode.json pointed at a
+    # branch-specific checkout once, so the fix lived on an unmerged branch and
+    # the running copy wrote nothing.
+    inst = Path.home() / ".starlight" / "oms-receipts-plugin" / "index.ts"
+    if not inst.exists():
+        print("[SKIP] installed plugin is current - not installed on this machine")
+    else:
+        body = inst.read_text(encoding="utf-8", errors="replace")
+        code = "\n".join(ln for ln in body.splitlines()
+                         if not ln.strip().startswith("//")
+                         and not ln.strip().startswith("*"))
+        good = ("dirname(" in code
+                and 'type === "message.updated"' in code
+                and "session.step.ended" not in code)
+        check("installed plugin is current", good,
+              "" if good else f"{inst} still has the old path or event bug")
+
     print()
     if FAILS:
         print(f"NOT RELEASABLE: {len(FAILS)} check(s) failed: {FAILS}")

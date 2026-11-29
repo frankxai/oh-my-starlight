@@ -132,10 +132,22 @@ as a generation pipeline is the mistake to avoid.
 **State 2026-11-28: the loop is closed end to end.** History, because the shape
 of the failure matters:
 
-- Receipts were dead. The plugin wrote to a cwd-relative path, and its `mkdir`
-  used an expression that returned `""` on Windows backslash paths, throwing into
-  a silent `catch`. Fixed in `oms/opencode-plugin/index.ts`, proven by
-  `oms/receipt_path_selftest.js`.
+- Receipts were dead, twice over, and both failures were silent. First the path:
+  a cwd-relative default scattered one ledger per session, and `mkdir` used an
+  expression returning `""` for Windows backslash paths, throwing into a bare
+  `catch`. Then the events: the plugin listened for `session.step.started` and
+  `session.step.ended`, which **this harness never emits**. The working local
+  plugin subscribes to `message.updated`, `message.part.updated`,
+  `session.created`, `session.idle` and `session.updated` and nothing else. It
+  now derives one row per assistant message from `message.updated` and flushes
+  on `session.idle`, with the mapping in `receipt_row.mjs` and asserted by
+  `receipt_row_selftest.mjs`.
+- Third, an install failure that hid both: `opencode.json` pointed at
+  `repos/oh-my-starlight/oms/opencode-plugin`, a branch-specific checkout. The
+  fix lived on an unmerged branch, so the running copy was still broken after a
+  restart. The plugin now installs to `~/.starlight/oms-receipts-plugin` via
+  `oms/install_plugin.py`, and `verify.py` fails if the installed copy still has
+  the old path or the old event names.
 - The schema reached nothing. `gen_omo_config.py` wrote `~/.omo/omo.jsonc` while
   the harness read `~/.config/opencode/oh-my-opencode-slim.json`. Fixed by
   `fleet/gen_slim_preset.py`, which derives one canonical preset, `oms-routed`,

@@ -71,7 +71,19 @@
     },
     {
       "path": "oms/opencode-plugin/index.ts",
-      "role": "receipt auto-capture from OpenCode agent-loop step events"
+      "role": "receipt auto-capture: derives one metadata-only row per assistant message from message.updated and flushes pending rows on session.idle"
+    },
+    {
+      "path": "oms/opencode-plugin/receipt_row.mjs",
+      "role": "payload -> receipt row mapping, extracted so it can be unit-tested without a harness; defensive on missing tokens/cost/time, role-gated, bounded dedupe"
+    },
+    {
+      "path": "oms/receipt_row_selftest.mjs",
+      "role": "asserts the receipt row mapping: user messages ignored, fields mapped, no prompt body survives, thin payloads degrade to zero/null, isFinal role-gated, dedupe bounded"
+    },
+    {
+      "path": "oms/install_plugin.py",
+      "role": "install the receipts plugin to ~/.starlight/oms-receipts-plugin and repoint opencode.json at it, so the plugin path cannot depend on which branch a checkout is on; idempotent, warns on a stale path or stale event names"
     },
     {
       "path": "oms/verify.py",
