@@ -46,6 +46,10 @@
       "role": "generate ~/.omo/omo.jsonc from the schema"
     },
     {
+      "path": "fleet/gen_slim_preset.py",
+      "role": "generate the canonical oms-routed OmO-slim preset from the schema (orchestrator=primary_model, oracle=hard-reasoning, explorer=scout, designer=design, fixer=code); --check fails on drift; leaves hand-tuned presets untouched"
+    },
+    {
       "path": "fleet/credit_watchdog.py",
       "role": "Token Pass per-key spend watchdog"
     },
@@ -67,7 +71,19 @@
     },
     {
       "path": "oms/opencode-plugin/index.ts",
-      "role": "receipt auto-capture from OpenCode agent-loop step events"
+      "role": "receipt auto-capture: derives one metadata-only row per assistant message from message.updated and flushes pending rows on session.idle"
+    },
+    {
+      "path": "oms/opencode-plugin/receipt_row.mjs",
+      "role": "payload -> receipt row mapping, extracted so it can be unit-tested without a harness; defensive on missing tokens/cost/time, role-gated, bounded dedupe"
+    },
+    {
+      "path": "oms/receipt_row_selftest.mjs",
+      "role": "asserts the receipt row mapping: user messages ignored, fields mapped, no prompt body survives, thin payloads degrade to zero/null, isFinal role-gated, dedupe bounded"
+    },
+    {
+      "path": "oms/install_plugin.py",
+      "role": "install the receipts plugin to ~/.starlight/oms-receipts-plugin and repoint opencode.json at it, so the plugin path cannot depend on which branch a checkout is on; idempotent, warns on a stale path or stale event names"
     },
     {
       "path": "oms/verify.py",
@@ -224,6 +240,38 @@
     {
       "path": "jev/tests/mcp.test.mjs",
       "role": "jev: MCP tool definitions, keyless behaviour, missing-SDK path"
+    },
+    {
+      "path": "oms/audit_slim_presets.py",
+      "role": "audit live OmO-slim presets: every model ref resolves to an enabled provider/model, every skill name exists in one of the five skill roots, and skills ['*'] is reported as a context-budget defect"
+    },
+    {
+      "path": "oms/fix_slim_presets.py",
+      "role": "replace orchestrator skills ['*'] with a 6-skill routing set, repair invalid skill names, drop what still does not resolve; dry-run by default"
+    },
+    {
+      "path": "oms/wire_factory_mcps.py",
+      "role": "idempotent factory MCP wiring into opencode.json; enables only what can authenticate on this machine and reports what needs a token"
+    },
+    {
+      "path": "oms/set_preset.py",
+      "role": "switch the active OmO preset after proving it clean; --list shows presets and the current one"
+    },
+    {
+      "path": "oms/capability.py",
+      "role": "MCP switchboard: list/on/off/codemode/audit across mcp.servers, tolerating both the nested and flat layout; audit fails when a live server is missing codemode"
+    },
+    {
+      "path": "oms/scope_capabilities.py",
+      "role": "scope each agent to the MCP servers its job needs via agents.*.mcps and presets.*.agents.*.mcps; leaves the orchestrator inheriting everything because it is the main session; validates every name against mcp.servers"
+    },
+    {
+      "path": "oms/receipt_path_selftest.js",
+      "role": "proves the two pre-patch receipt-path defects (backslash env path dropped by the substring/ lastIndexOf expression, relative default scattering one ledger per cwd) and that the patched resolver fixes both"
+    },
+    {
+      "path": "docs/FACTORY.md",
+      "role": "operating doctrine: harness capability split, the 827-skill token finding, the three factory presets, activation commands, which MCP when, and the honest state of the OmS loop"
     }
   ],
   "entry_commands": [
@@ -241,6 +289,11 @@
     "python fleet/weekly_routing_review.py",
     "python fleet/memory_bridge.py [--check]",
     "python oms/verify.py",
+    "python oms/audit_slim_presets.py          # exit 1 on any unresolvable model or skill, or skills ['*']",
+    "python oms/fix_slim_presets.py [--write]  # repair the live presets",
+    "python oms/wire_factory_mcps.py [--write] # wire the factory MCPs",
+    "python oms/set_preset.py --list           # presets + the active one",
+    "python oms/set_preset.py <preset> --write # switch, restart the harness to apply",
     "node jev/src/cli.mjs check",
     "node jev/src/cli.mjs decide --state jev/examples/state.json --questions jev/examples/questions.json --policy review-gate",
     "node jev/src/mcp.mjs",
