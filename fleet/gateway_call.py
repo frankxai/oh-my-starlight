@@ -56,7 +56,10 @@ def gateway_key() -> str:
     is absent does it fall back to the legacy flat vck_ scan, so an unrelated
     provider's earlier {file:...} can never supply the gateway credential.
     """
-    text = OPENCODE_JSON.read_text(encoding="utf-8", errors="replace")
+    # utf-8-sig, not utf-8: opencode.json is written by several tools on this
+    # machine and some emit a BOM, which makes json.loads fail and would drop the
+    # provider key path entirely.
+    text = OPENCODE_JSON.read_text(encoding="utf-8-sig", errors="replace")
     try:
         cfg = json.loads(text)
     except json.JSONDecodeError:
