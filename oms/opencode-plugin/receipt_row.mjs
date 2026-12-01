@@ -73,30 +73,42 @@ export function sharedCollector(scope = globalThis, options) {
 }
 
 /**
- * Append-then-claim writer. This is the single claim point: the key is added to
- * `written` only after `append` resolves truthy, so a failed append leaves the
- * row eligible for replay instead of suppressing it forever. A non-final row
- * never reserves the key.
+ * Append-then-claim writer with single-flight per key. This is the single claim
+ * point: the key is added to `written` only after `append` resolves truthy, so a
+ * failed append leaves the row eligible for replay instead of suppressing it.
+ * A non-final row never reserves the key.
+ *
+ * Two plugin instances share `written` and `inFlight` through globalThis. The
+ * check of both sets and the insertion into `inFlight` happen synchronously
+ * before the await, so concurrent replays of one key cannot both append; the
+ * loser returns false. `finally` releases the in-flight slot whether the append
+ * succeeded, failed or threw.
  *
  * @param {{
  *   append?: (row: any) => Promise<boolean>,
  *   written?: Set<string>,
+ *   inFlight?: Set<string>,
  *   maxSeen?: number,
  * }} [options]
  */
-export function makeRowWriter({ append, written = new Set(), maxSeen = MAX_SEEN } = {}) {
+export function makeRowWriter({ append, written = new Set(), inFlight = new Set(), maxSeen = MAX_SEEN } = {}) {
   return {
     async write(row) {
       const key = `${row && row.sessionID}|${row && row.messageID}`
       if (!row || !row.sessionID || !row.messageID) return false
-      if (written.has(key)) return false
-      const ok = await append(row)
-      if (!ok) return false
-      if (row._final !== false) {
-        written.add(key)
-        if (written.size > maxSeen) written.delete(written.values().next().value)
+      if (written.has(key) || inFlight.has(key)) return false
+      inFlight.add(key)
+      try {
+        const ok = await append(row)
+        if (!ok) return false
+        if (row._final !== false) {
+          written.add(key)
+          if (written.size > maxSeen) written.delete(written.values().next().value)
+        }
+        return true
+      } finally {
+        inFlight.delete(key)
       }
-      return true
     },
   }
 }

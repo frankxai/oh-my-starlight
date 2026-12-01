@@ -61,6 +61,7 @@ async function safeAppend(path: string, line: string): Promise<boolean> {
 // globalThis + Symbol.for so both instances see the same keys without either one
 // owning the ledger. A key already on disk or already written this run is skipped.
 const SEEN = Symbol.for("starlight.receipts.written")
+const INFLIGHT = Symbol.for("starlight.receipts.inflight")
 const SUBSCRIBERS = Symbol.for("starlight.receipts.subscribers")
 const MAX_SEEN = 8192
 
@@ -72,6 +73,10 @@ export default Plugin.define({
     const scope = globalThis as Record<symbol, unknown>
     const written = (scope[SEEN] as Set<string> | undefined) ?? new Set<string>()
     scope[SEEN] = written
+    // Shared with the claim set: two instances replaying the same ended event
+    // must not both append it. The check-then-add is synchronous in the writer.
+    const inFlight = (scope[INFLIGHT] as Set<string> | undefined) ?? new Set<string>()
+    scope[INFLIGHT] = inFlight
     scope[SUBSCRIBERS] = ((scope[SUBSCRIBERS] as number | undefined) ?? 0) + 1
 
     const controller = new AbortController()
@@ -83,6 +88,7 @@ export default Plugin.define({
 
     const writer = makeRowWriter({
       written,
+      inFlight,
       append: (row: any) => safeAppend(RECEIPTS_PATH, JSON.stringify(row)),
     })
 

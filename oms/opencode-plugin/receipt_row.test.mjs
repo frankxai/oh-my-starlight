@@ -301,6 +301,38 @@ test("an append failure leaves the key replayable; a retry writes the row exactl
   assert.equal(attempts, 2, "the failed attempt did not append")
 })
 
+test("concurrent replays of one key are single-flight: one append, one row, third write false", async () => {
+  const written = new Set()
+  const inFlight = new Set()
+  const landed = []
+  let attempts = 0
+  let release
+  const append = (row) => {
+    attempts += 1
+    landed.push(row)
+    return new Promise((resolve) => { release = resolve })
+  }
+
+  const a = makeRowWriter({ written, inFlight, append })
+  const b = makeRowWriter({ written, inFlight, append })
+  const row = { sessionID: "ses_race", messageID: "msg_race", finish: "stop", modelID: "m", latency_ms: 1, _final: true }
+
+  const first = a.write(row) // holds the in-flight slot before its await
+  const second = b.write(row) // must be refused synchronously
+  assert.equal(await second, false, "the concurrent replay must not append")
+  assert.equal(attempts, 1, "append called once")
+  release(true)
+  assert.equal(await first, true)
+
+  const after = await Promise.all([a.write(row), b.write(row)])
+  assert.deepEqual(after, [false, false], "both writers see the claimed key")
+  assert.equal(await a.write(row), false, "third write appends nothing")
+
+  assert.equal(landed.length, 1, "exactly one row")
+  assert.equal(inFlight.size, 0, "the in-flight slot is released in finally")
+  assert.equal(written.has("ses_race|msg_race"), true)
+})
+
 test("two subscription instances share one collector through the global slot", () => {
   const scope = {}
   const a = sharedCollector(scope)
