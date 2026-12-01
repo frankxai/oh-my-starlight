@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { makeCollector, stepKey } from "./receipt_row.mjs"
+import { makeCollector, makeRowWriter, sharedCollector, stepKey } from "./receipt_row.mjs"
 
 // Real payload shapes captured from OpenCode v2.2.5 on 2026-12-01:
 //   session.step.started  {sessionID, assistantMessageID, agent, model:{id,providerID,variant}, started}
@@ -179,4 +179,79 @@ test("stepKey requires both identifiers", () => {
   assert.equal(stepKey({ sessionID: "s" }), null)
   assert.equal(stepKey({ assistantMessageID: "m" }), null)
   assert.equal(stepKey(null), null)
+})
+
+test("flush scoped to one session leaves another session's failed step pending", () => {
+  const collector = makeCollector({ now: fixedClock })
+  collector.feed(started())
+  collector.feed(started({ data: { ...started().data, sessionID: "ses_9", assistantMessageID: "msg_9" } }))
+  collector.feed({ type: "session.step.failed", data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
+  collector.feed({ type: "session.step.failed", data: { sessionID: "ses_9", assistantMessageID: "msg_9" } })
+
+  const rows = collector.flush({ completeOnly: true, sessionID: "ses_1" })
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].sessionID, "ses_1")
+  assert.equal(collector.pendingCount(), 1, "ses_9 must not be flushed by ses_1's completion")
+})
+
+test("a provisional failure is written but does not claim the key; the real end still lands", () => {
+  const collector = makeCollector({ now: fixedClock })
+  collector.feed(started())
+  collector.feed({ type: "session.step.failed", data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
+
+  const provisional = collector.flush({ completeOnly: true, sessionID: "ses_1" })
+  assert.equal(provisional.length, 1)
+  assert.equal(provisional[0].finish, "failed")
+  assert.equal(provisional[0]._final, false, "a provisional failure is not terminal")
+
+  const real = collector.feed(ended())
+  assert.ok(real, "the metered completion must not be suppressed")
+  assert.equal(real.finish, "stop")
+  assert.equal(real.modelID, "deepseek/deepseek-v4.1-flash")
+  assert.equal(real.cost_usd, 0.004944)
+})
+
+test("an append failure leaves the key replayable; a retry writes the row exactly once", async () => {
+  const written = new Set()
+  const appended = []
+  let attempts = 0
+  const writer = makeRowWriter({
+    written,
+    append: async (row) => {
+      attempts += 1
+      if (attempts === 1) return false // first append fails
+      appended.push(row)
+      return true
+    },
+  })
+  const row = { sessionID: "ses_1", messageID: "msg_1", finish: "stop" }
+
+  assert.equal(await writer.write(row), false, "failed append reports not-written")
+  assert.equal(written.has("ses_1|msg_1"), false, "a failed append must not claim the key")
+
+  assert.equal(await writer.write(row), true, "replay succeeds")
+  assert.equal(appended.length, 1, "the row landed exactly once")
+  assert.equal(await writer.write(row), false, "the claimed key suppresses a third write")
+  assert.equal(attempts, 2, "the failed attempt did not append")
+})
+
+test("two subscription instances share one collector through the global slot", () => {
+  const scope = {}
+  const a = sharedCollector(scope)
+  const b = sharedCollector(scope)
+  assert.equal(a, b, "both instances must resolve to the same collector")
+
+  // Instance A saw only the start; instance B saw only the end.
+  assert.equal(a.feed(started()), null)
+  const row = b.feed(ended())
+  assert.ok(row)
+  assert.equal(row.modelID, "deepseek/deepseek-v4.1-flash")
+  assert.equal(row.latency_ms, 1796095084467 - 1796095082806)
+  assert.equal(b.pendingCount(), 0)
+})
+
+test("a single instance still works without a pre-existing global slot", () => {
+  const collector = sharedCollector({})
+  collector.feed(started())
+  assert.ok(collector.feed(ended()))
 })

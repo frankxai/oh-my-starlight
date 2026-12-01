@@ -2,7 +2,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
-import { makeCollector } from "./receipt_row.mjs"
+import { makeRowWriter, sharedCollector } from "./receipt_row.mjs"
 
 // Starlight receipts plugin (OmS L3 auto-capture).
 //
@@ -41,12 +41,14 @@ function resolvePath(envValue: string | undefined, fallback: string): string {
 const RECEIPTS_PATH = resolvePath(process.env.STARLIGHT_RECEIPTS_PATH, "opencode.jsonl")
 const RAW_PATH = resolvePath(process.env.STARLIGHT_RECEIPT_DEBUG_PATH, "opencode_events_raw.jsonl")
 
-async function safeAppend(path: string, line: string) {
+async function safeAppend(path: string, line: string): Promise<boolean> {
   try {
     await mkdir(dirname(path), { recursive: true })
     await appendFile(path, line + "\n", "utf8")
+    return true
   } catch {
     // telemetry must never break the harness
+    return false
   }
 }
 
@@ -71,16 +73,18 @@ export default Plugin.define({
 
     const controller = new AbortController()
     const debug = process.env.STARLIGHT_RECEIPT_DEBUG === "1"
-    const collector = makeCollector()
+    // Both plugin instances share one collector through globalThis. The instance
+    // that only sees a step end can then use the start metadata the other one
+    // captured; with a single instance the slot is just an ordinary collector.
+    const collector = sharedCollector(globalThis)
+
+    const writer = makeRowWriter({
+      written,
+      append: (row: any) => safeAppend(RECEIPTS_PATH, JSON.stringify(row)),
+    })
 
     async function emit(rows: any[]) {
-      for (const row of rows) {
-        const key = `${row.sessionID}|${row.messageID}`
-        if (written.has(key)) continue
-        written.add(key)
-        if (written.size > MAX_SEEN) written.delete(written.values().next().value as string)
-        await safeAppend(RECEIPTS_PATH, JSON.stringify(row))
-      }
+      for (const row of rows) await writer.write(row)
     }
 
     // Seed from the ledger so a restart or a second instance does not rewrite
@@ -109,7 +113,13 @@ export default Plugin.define({
             const row = collector.feed(event)
             if (row) await emit([row])
             const type = (event as any).type
-            if (type === "session.execution.succeeded") await emit(collector.flush({ completeOnly: true }))
+            if (type === "session.execution.succeeded") {
+              // Flush only the session that succeeded. An unrelated session's
+              // completion must not flush (and then suppress) this session's
+              // still-coming, fully metered step.
+              const sessionID = (event as any).data?.sessionID
+              await emit(collector.flush({ completeOnly: true, sessionID }))
+            }
           } catch {
             // per-event errors are swallowed; telemetry must never throw
           }

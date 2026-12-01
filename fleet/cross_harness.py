@@ -58,33 +58,41 @@ def _agg_battery(rows: list[dict]) -> list[dict]:
     ]
 
 
-def _agg_receipts() -> list[dict]:
-    # every receipts ledger counts: opencode.jsonl (plugin) plus any
-    # adapter ledger (claude-code.jsonl, ...) writing the same row shape.
-    # Rows carry source (opencode-plugin / claude-code-hook / ...).
+def _aggregate_receipt_rows(rows: list[dict]) -> list[dict]:
+    """Aggregate receipt rows; only observed numbers enter a sum or a mean.
+
+    The plugin mapping emits `real null` for unknown fields, where the old
+    mapping emitted numbers. `sum + None` raises, and dividing an absent
+    observation by the message count invents a mean, so each accumulator keeps
+    its own observed-sample count.
+    """
     sources: dict = {}
-    for ledger in sorted(RECEIPTS_DIR.glob("*.jsonl")):
-        if ledger.name in ("opencode_events_raw.jsonl", "routing.jsonl"):
-            continue  # raw events + routing decisions are not adapter receipts
-        for line in ledger.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            r = json.loads(line)
-            src = r.get("source") or "opencode-plugin"
-            m = r.get("modelID") or "?"
-            models = sources.setdefault(src, {})
-            a = models.setdefault(m, {"msgs": 0, "cost": 0.0, "latencies": [],
-                                      "in": 0, "cache_read": 0, "reasoning": 0,
-                                      "finish": defaultdict(int)})
-            a["msgs"] += 1
-            a["cost"] += r.get("cost_usd") or 0.0
-            a["finish"][r.get("finish", "?")] += 1
-            if r.get("latency_ms"):
-                a["latencies"].append(r["latency_ms"])
-            t = r.get("tokens", {}) or {}
-            a["in"] += t.get("input", 0)
-            a["cache_read"] += t.get("cache_read", 0)
-            a["reasoning"] += t.get("reasoning", 0)
+    for r in rows:
+        src = r.get("source") or "opencode-plugin"
+        m = r.get("modelID") or "?"
+        models = sources.setdefault(src, {})
+        a = models.setdefault(m, {"msgs": 0, "cost": 0.0, "cost_n": 0,
+                                  "latencies": [], "in": 0, "in_n": 0,
+                                  "cache_read": 0, "cache_read_n": 0,
+                                  "reasoning": 0, "reasoning_n": 0,
+                                  "finish": defaultdict(int)})
+        a["msgs"] += 1
+        cost = _observed(r.get("cost_usd"))
+        if cost is not None:
+            a["cost"] += cost
+            a["cost_n"] += 1
+        a["finish"][r.get("finish") or "?"] += 1
+        latency = _observed(r.get("latency_ms"))
+        if latency is not None:
+            a["latencies"].append(latency)
+        t = r.get("tokens") or {}
+        for field, sum_key, count_key in (("input", "in", "in_n"),
+                                          ("cache_read", "cache_read", "cache_read_n"),
+                                          ("reasoning", "reasoning", "reasoning_n")):
+            value = _observed(t.get(field))
+            if value is not None:
+                a[sum_key] += value
+                a[count_key] += 1
     out = []
     for src in sorted(sources):
         for m, a in sorted(sources[src].items()):
@@ -93,15 +101,38 @@ def _agg_receipts() -> list[dict]:
                 "modelID": m,
                 "msgs": a["msgs"],
                 "total_cost_usd": round(a["cost"], 6),
-                "mean_cost_per_msg_usd": round(a["cost"] / a["msgs"], 6),
+                "mean_cost_per_msg_usd": round(a["cost"] / a["cost_n"], 6)
+                    if a["cost_n"] else 0.0,
                 "agg_latency_ms": int(sum(a["latencies"])),
                 "mean_latency_ms": int(sum(a["latencies"]) / len(a["latencies"])) if a["latencies"] else None,
-                "mean_input_tokens": a["in"] // a["msgs"],
-                "mean_cache_read_tokens": a["cache_read"] // a["msgs"],
-                "mean_reasoning_tokens": a["reasoning"] // a["msgs"],
+                "mean_input_tokens": a["in"] // a["in_n"] if a["in_n"] else 0,
+                "mean_cache_read_tokens": a["cache_read"] // a["cache_read_n"] if a["cache_read_n"] else 0,
+                "mean_reasoning_tokens": a["reasoning"] // a["reasoning_n"] if a["reasoning_n"] else 0,
                 "finish": dict(sorted(a["finish"].items())),
             })
     return out
+
+
+def _observed(value):
+    """A value that can enter arithmetic: real int/float, never bool or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _agg_receipts() -> list[dict]:
+    # every receipts ledger counts: opencode.jsonl (plugin) plus any
+    # adapter ledger (claude-code.jsonl, ...) writing the same row shape.
+    # Rows carry source (opencode-plugin / claude-code-hook / ...).
+    rows: list[dict] = []
+    for ledger in sorted(RECEIPTS_DIR.glob("*.jsonl")):
+        if ledger.name in ("opencode_events_raw.jsonl", "routing.jsonl"):
+            continue  # raw events + routing decisions are not adapter receipts
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rows.append(json.loads(line))
+    return _aggregate_receipt_rows(rows)
 
 
 def _canonical(model: str) -> str:
