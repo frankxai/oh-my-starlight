@@ -74,6 +74,10 @@
       "role": "package release gate (files, schema-battery parity, selftest, route smoke, config sync)"
     },
     {
+      "path": "oms/audit_slim_presets.py",
+      "role": "gate for /factory and /factory-switch: audits the live OpenCode config (preset seats, agent models, mounted skills) and prints DEFECTS: n"
+    },
+    {
       "path": "fleet/ROUTING-BRAIN.md",
       "role": "operating docs"
     },
