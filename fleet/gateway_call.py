@@ -28,12 +28,60 @@ GATEWAY = "https://ai-gateway.vercel.sh/v1/chat/completions"
 ATTEMPT_COUNTER = [0]
 
 
+def _resolve_ref(ref: str, where: str) -> str:
+    """Follow one {file:<path>} or {env:<NAME>} ref. Raise naming what it tried."""
+    m = re.fullmatch(r"\s*\{(file|env):([^}]*)\}\s*", ref)
+    if not m:
+        return ref.strip()  # a literal key written straight into the provider field
+    kind, target = m.group(1), m.group(2).strip()
+    if kind == "file":
+        path = Path(target)
+        if not path.is_file():
+            raise RuntimeError(f"gateway key: {where} points at {path}, which does not exist")
+        key = path.read_text(encoding="utf-8", errors="replace").strip()
+        if not key:
+            raise RuntimeError(f"gateway key: {where} points at {path}, which is empty")
+        return key
+    key = os.environ.get(target, "").strip()
+    if not key:
+        raise RuntimeError(f"gateway key: {where} points at env var {target}, which is unset or empty")
+    return key
+
+
 def gateway_key() -> str:
-    """Read the current vck_ Token Pass key from opencode.json (no hardcoding)."""
-    text = OPENCODE_JSON.read_text(encoding="utf-8", errors="replace")
+    """Read the Vercel provider's own key from opencode.json.
+
+    Resolves providers.vercel.settings.apiKey ({file:<path>} or {env:<NAME>});
+    a missing or empty key raises with the path it tried. Only when that field
+    is absent does it fall back to the legacy flat vck_ scan, so an unrelated
+    provider's earlier {file:...} can never supply the gateway credential.
+    """
+    # utf-8-sig, not utf-8: opencode.json is written by several tools on this
+    # machine and some emit a BOM, which makes json.loads fail and would drop the
+    # provider key path entirely.
+    text = OPENCODE_JSON.read_text(encoding="utf-8-sig", errors="replace")
+    try:
+        cfg = json.loads(text)
+    except json.JSONDecodeError:
+        cfg = None
+    providers = cfg.get("providers") if isinstance(cfg, dict) else None
+    vercel = providers.get("vercel") if isinstance(providers, dict) else None
+    settings = vercel.get("settings") if isinstance(vercel, dict) else None
+    if isinstance(settings, dict) and "apiKey" in settings:
+        where = f"providers.vercel.settings.apiKey in {OPENCODE_JSON}"
+        ref = settings["apiKey"]
+        if not isinstance(ref, str) or not ref.strip():
+            raise RuntimeError(
+                f"gateway key: {where} is empty; expected {{file:<path>}} or {{env:<NAME>}}")
+        key = _resolve_ref(ref, where)
+        if not key:
+            raise RuntimeError(f"gateway key: {where} resolved to an empty key")
+        return key
     m = re.search(r"vck_[A-Za-z0-9]+", text)
     if not m:
-        raise RuntimeError("no vck_ gateway key found in opencode.json")
+        raise RuntimeError(
+            f"no gateway key found: {OPENCODE_JSON} has no providers.vercel.settings.apiKey "
+            f"and no vck_ token")
     return m.group(0)
 
 
@@ -44,13 +92,31 @@ def pricing() -> dict:
 def estimate_cost(model: str, usage: dict) -> float:
     p = pricing().get(model)
     if not p:
-        return 0.0
+        # No price is not zero spend. Callers must refuse the model, not bill it as free.
+        raise KeyError(f"no price for {model} in token_pass.models")
     u = usage or {}
     pt = float(u.get("prompt_tokens", 0) or 0)
     ct = float(u.get("completion_tokens", 0) or 0)
     cached = float(u.get("prompt_cache_read_tokens", u.get("cache_read_input_tokens", 0)) or 0)
     uncached = max(pt - cached, 0.0)
     return uncached * p["input"] / 1e6 + cached * p["cached"] / 1e6 + ct * p["output"] / 1e6
+
+
+def priced_ids() -> set[str]:
+    """Every model with a declared price: Token Pass rails plus the free tier.
+
+    A free-tier rail is legitimately 0, but it still has to be declared: an id
+    outside both maps is unpriced, not free.
+    """
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    known = set((schema.get("token_pass") or {}).get("models") or {})
+    known |= set((schema.get("free_tier") or {}).get("models") or {})
+    return known
+
+
+def unpriced(chain: list[str]) -> list[str]:
+    known = priced_ids()
+    return [m for m in chain if m not in known]
 
 
 def attempt(model: str, key: str, prompt: str, timeout: int = 120) -> tuple[bool, dict]:
@@ -74,29 +140,52 @@ def attempt(model: str, key: str, prompt: str, timeout: int = 120) -> tuple[bool
         if attempt_no < n:
             raise urllib.error.HTTPError(GATEWAY, 403, "forced test failure", None, None)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            raw = resp.read()
+        data = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as e:
         return False, {"model": model, "status": e.code, "error": str(e.reason),
                        "latency_ms": int((time.time() - t0) * 1000)}
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         return False, {"model": model, "status": None, "error": str(e),
                        "latency_ms": int((time.time() - t0) * 1000)}
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        # A 200 with a body we cannot parse is a failure, not an answer: record
+        # it and let the chain advance instead of exploding out of attempt().
+        return False, {"model": model, "status": 200,
+                       "error": f"unparseable response body: {e}",
+                       "latency_ms": int((time.time() - t0) * 1000)}
     latency = int((time.time() - t0) * 1000)
-    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
     cost = estimate_cost(model, data.get("usage", {}))
     gw = (data.get("provider_metadata") or {}).get("gateway", {})
     provider = gw.get("finalProvider") or (gw.get("routing") or {}).get("finalProvider", "")
+    if not str(content).strip():
+        # An HTTP 200 with no content is a failure, not an answer: the chain must advance.
+        return False, {"model": model, "content": "", "cost_usd": cost,
+                       "latency_ms": latency, "provider": provider,
+                       "error": "empty response body", "status": None}
     return True, {"model": model, "content": content, "cost_usd": cost,
                   "latency_ms": latency, "provider": provider}
 
 
 def call(task_class: str, prompt: str) -> dict:
     r = route(task_class)
-    key = gateway_key()
+    if r.get("gateway_unsupported"):
+        raise RuntimeError(
+            f"task class '{task_class}' is not reachable through the gateway: {r['chain']} "
+            f"(no multimodal model on the Token Pass plan; use the OpenCode rail)")
     chain = [m for m in r["chain"] if m.startswith("vercel/")]
     if not chain:
         raise RuntimeError(
             f"task class '{task_class}' has no gateway-reachable models: {r['chain']}")
+    # Price-check the WHOLE chain, not just the gateway subset: a free rail on
+    # the chain is still a model this caller may dispatch to via another path.
+    missing = unpriced(r["chain"])
+    if missing:
+        raise RuntimeError(
+            f"task class '{task_class}' names unpriced models {missing}; add them to "
+            f"token_pass.models or free_tier.models rather than estimating zero")
+    key = gateway_key()
     primary = r["primary"]
     failed = []
     for i, model in enumerate(chain):
