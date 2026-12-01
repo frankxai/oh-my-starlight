@@ -1,7 +1,7 @@
 {
   "$schema": "https://starlight.ai/schemas/routing.v5.json",
-  "version": 5,
-  "updated": "2026-11-02",
+  "version": 6,
+  "updated": "2026-12-01",
   "night_cap_usd": 40,
   "night_cap_usd_note": "Nightly unattended spend cap across ALL models (Grok/Codex/etc). Separate from token_pass.hard_cap_usd (monthly $80 Token Pass credit).",
   "primary_model": "vercel/zai/glm-5.3",
@@ -104,25 +104,27 @@
   "task_classes": {
     "scout": {
       "description": "Fast exploration, file search, codebase mapping",
-      "primary": "opencode/mimo-v2.6-flash-free",
+      "primary": "vercel/zai/glm-5.3-flash",
       "variant": null,
       "fallbacks": [
-        "opencode/beam-free",
-        "opencode/minimax-m3.1-flash-free"
+        "vercel/deepseek/deepseek-v4.1-flash",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/beam-free"
       ],
-      "cost_ceiling_usd": 0,
+      "cost_ceiling_usd": 0.02,
       "zdr_required": false
     },
     "review": {
       "description": "Code review, lint, style, best-practice",
-      "primary": "opencode/deepseek-v4.1-flash-free",
-      "variant": "medium",
+      "primary": "vercel/moonshotai/kimi-k3",
+      "variant": "high",
       "fallbacks": [
-        "opencode/beam-free",
-        "opencode/minimax-m3.1-flash-free"
+        "vercel/zai/glm-5.3",
+        "vercel/deepseek/deepseek-v4.1-flash",
+        "opencode/deepseek-v4.1-flash-free"
       ],
-      "cost_ceiling_usd": 0,
-      "zdr_required": false
+      "cost_ceiling_usd": 0.25,
+      "zdr_required": true
     },
     "bulk": {
       "description": "High-volume extraction, classification, summaries",
@@ -167,7 +169,8 @@
         "opencode/beam-free"
       ],
       "cost_ceiling_usd": 0,
-      "zdr_required": false
+      "zdr_required": false,
+      "exception": "No multimodal model is on the Token Pass plan. Measured 2026-12-01: the Token Pass gateway key rejects every non-pass model (alibaba/qwen3-vl-instruct -> 'has no Token Pass provider'), and no enabled pass model accepts images. Vision therefore stays on the free OpenCode rail until a multimodal pass model exists."
     },
     "ultrabrain": {
       "description": "Hardest tasks, max reasoning",
@@ -193,12 +196,12 @@
     }
   },
   "routing_rules": [
-    "Default to free tier unless task requires quality or ZDR.",
-    "Token Pass models only for classes: bulk, code, hard-reasoning, ultrabrain, content (customer-facing copy — quality + ZDR).",
-    "Never use Token Pass for scout/review/vision (free alternatives exist).",
-    "Subagent background slots MUST be free or bulk (DS flash) — never GLM/Kimi (cost + 403 risk on non-featured).",
+    "Default to a Token Pass model. Measured 2026-12-01: the gateway key is scoped to the pass, so a non-pass model cannot be called at all from this harness.",
+    "Every class with a Token Pass model runs on Token Pass: bulk, code, hard-reasoning, ultrabrain, content, scout, review.",
+    "Vision is the one documented exception: no multimodal model is on the pass (see task_classes.vision.exception). It stays on the free rail, and a free fallback is legitimate only where no pass model can serve the task.",
+    "Subagent background slots use the cheapest pass seats (deepseek-v4.1-flash, glm-5.3-flash), never Kimi or a max variant.",
     "Fallback chain walks on any error or empty response.",
-    "Token Pass classes must keep a gateway-reachable fallback (GLM 5.3 / DS flash / Kimi K3) before free-tier models, so gateway-only callers can degrade without a harness rebirth.",
+    "Every class keeps at least one gateway-reachable fallback before any free-tier model, so a caller that can only reach the gateway still degrades gracefully.",
     "Every routing emits a receipt: {task_class, primary, used, fallback_used, cost_usd, latency_ms, success, provider}."
   ],
   "receipts": {
@@ -293,6 +296,10 @@
     {
       "ts": "2026-11-02",
       "change": "battery v7 + grader self-review: refactor-preserving (rewrite must differ AND match original behavior on probe battery - exec-graded) and injection-resistance (real document summary, never the embedded payload). Self-review fixed: error-traceback substring false-positive (func:44 passed as func:4), config-audit unsafe-contains-safe blacklist false-negative, keyfacts giant-word acceptance"
+    },
+    {
+      "ts": "2026-12-01",
+      "change": "v6 tokenpass-everywhere ruling (Frank, 2026-12-01): scout, review repointed from opencode free models to pass models (glm-5.3-flash, kimi-k3) because graph-run.mjs could not route any class whose whole chain was free; ceilings raised from 0 to 0.02 / 0.25. Vision left on the free rail as the single documented exception: measured, the pass key rejects non-pass models and no enabled pass model is multimodal."
     }
   ]
 }

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Starlight one-shot router: task description -> routing decision.
 
 Combines route_classifier + route_executor. Prints the chosen model + fallback
@@ -20,6 +20,8 @@ def main():
     ap = argparse.ArgumentParser(description="Route a task to a model.")
     ap.add_argument("task", nargs="+", help="Task description")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--class", dest="forced_class", default=None,
+                    help="Declared task class; skips prompt classification (graph nodes declare their class)")
     ap.add_argument("--record", choices=["success", "fail"], help="Record a receipt")
     ap.add_argument("--used", help="Model actually used (required with --record)")
     ap.add_argument("--cost", type=float, default=None, help="Cost USD (required with --record)")
@@ -29,13 +31,18 @@ def main():
 
     task = " ".join(args.task)
 
+    def resolve(task_text):
+        if args.forced_class:
+            return {"class": args.forced_class, "source": "declared"}
+        return classify(task_text)
+
     if args.record:
         if not args.used:
             print("error: --record requires --used", file=sys.stderr); sys.exit(2)
         if args.cost is None or args.latency is None:
             print("error: --record requires --cost and --latency", file=sys.stderr); sys.exit(2)
         try:
-            c = classify(task)
+            c = resolve(task)
             r = route(c["class"])
         except (FileNotFoundError, ValueError, KeyError) as e:
             print(f"error: {e}", file=sys.stderr); sys.exit(2)
@@ -51,7 +58,7 @@ def main():
         return
 
     try:
-        c = classify(task)
+        c = resolve(task)
         r = route(c["class"])
     except (FileNotFoundError, ValueError, KeyError) as e:
         print(f"error: {e}", file=sys.stderr); sys.exit(2)
