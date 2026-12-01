@@ -58,9 +58,15 @@ def resolve(model, enabled):
 
 def skill_defects(entry, label, mounted):
     out = []
-    skills = entry.get("skills") or []
-    if not isinstance(skills, list):
-        return [f"{label}: skills is not a list"]
+    # Check the raw value before defaulting: `or []` would turn an empty dict,
+    # string or number into "no skills" and hide the defect.
+    raw = entry.get("skills")
+    if raw is None:
+        skills = []
+    elif isinstance(raw, list):
+        skills = raw
+    else:
+        return [f"{label}: skills is not a list ({type(raw).__name__})"]
     if "*" in skills:
         out.append(f"{label}: '*' wildcard loads the whole catalog")
     for name in skills:
@@ -121,7 +127,18 @@ def main():
     if not isinstance(agents, dict):
         defects.append("agents: not an object")
         agents = {}
-    disabled = set(slim.get("disabled_agents") or [])
+    disabled = set()
+    raw_disabled = slim.get("disabled_agents")
+    if raw_disabled is None:
+        pass
+    elif not isinstance(raw_disabled, list):
+        defects.append(f"disabled_agents: is {type(raw_disabled).__name__}, not a list")
+    else:
+        for item in raw_disabled:
+            if isinstance(item, str):
+                disabled.add(item)
+            else:
+                defects.append(f"disabled_agents: entry {item!r} is not a string")
     for name, entry in agents.items():
         if not isinstance(entry, dict):
             defects.append(f"agent:{name}: not an object")
