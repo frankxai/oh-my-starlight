@@ -59,11 +59,19 @@ def resolve(model, enabled):
 def skill_defects(entry, label, mounted):
     out = []
     skills = entry.get("skills") or []
-    if skills == ["*"]:
-        out.append(f"{label}: ['*'] wildcard loads the whole catalog")
+    if not isinstance(skills, list):
+        return [f"{label}: skills is not a list"]
+    if "*" in skills:
+        out.append(f"{label}: '*' wildcard loads the whole catalog")
     for name in skills:
-        if name != "*" and name not in mounted:
+        if name == "*":
+            continue
+        if not isinstance(name, str):
+            out.append(f"{label}: non-string skill entry {name!r}")
+        elif name not in mounted:
             out.append(f"{label}: skill {name!r} is not mounted")
+        elif not os.path.isfile(os.path.join(SKILLS, name, "SKILL.md")):
+            out.append(f"{label}: skill {name!r} is mounted but has no SKILL.md")
     return out
 
 
@@ -77,11 +85,15 @@ def main():
 
     mounted = {d for d in os.listdir(SKILLS) if os.path.isdir(os.path.join(SKILLS, d))} \
         if os.path.isdir(SKILLS) else set()
+    valid_skills = {d for d in mounted if os.path.isfile(os.path.join(SKILLS, d, "SKILL.md"))}
     enabled = enabled_models(oc)
     defects = []
 
     active = slim.get("preset")
     presets = slim.get("presets") or {}
+    if not isinstance(presets, dict):
+        print("DEFECTS: 1\n - presets: not an object")
+        return 1
     if active not in presets:
         defects.append(f"active preset {active!r} is not defined")
 
@@ -92,14 +104,23 @@ def main():
         seats = [s for s in SEATS if s in preset]
         if not seats:
             defects.append(f"{pname}: no known seat defined")
+        unknown = sorted(set(preset) - set(SEATS))
+        for key in unknown:
+            defects.append(f"{pname}: unknown seat {key!r} (known seats: {', '.join(SEATS)})")
         for seat in seats:
-            entry = preset[seat] or {}
+            entry = preset[seat]
+            if not isinstance(entry, dict):
+                defects.append(f"{pname}.{seat}: seat is {type(entry).__name__}, not an object")
+                continue
             why = resolve(entry.get("model"), enabled)
             if why:
                 defects.append(f"{pname}.{seat}: {why}")
             defects.extend(skill_defects(entry, f"{pname}.{seat}", mounted))
 
     agents = slim.get("agents") or {}
+    if not isinstance(agents, dict):
+        defects.append("agents: not an object")
+        agents = {}
     disabled = set(slim.get("disabled_agents") or [])
     for name, entry in agents.items():
         if not isinstance(entry, dict):
@@ -111,12 +132,14 @@ def main():
         defects.extend(skill_defects(entry, f"agent:{name}", mounted))
         if name in disabled:
             defects.append(f"agent:{name}: enabled in agents and listed in disabled_agents")
+    for name in sorted(disabled - set(agents)):
+        print(f"note: disabled_agents lists {name!r}, which is not in agents (harmless)")
 
     for pname, preset in presets.items():
         if isinstance(preset, dict) and preset:
             print(f"{pname:<22} seats={len([s for s in SEATS if s in preset])} active={'yes' if pname == active else 'no'}")
 
-    print(f"presets={len(presets)} agents={len(agents)} skills_mounted={len(mounted)}")
+    print(f"presets={len(presets)} agents={len(agents)} skills_valid={len(valid_skills)} of {len(mounted)} mounted")
     if defects:
         print(f"DEFECTS: {len(defects)}")
         for item in defects:

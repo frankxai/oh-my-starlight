@@ -21,8 +21,9 @@
     "models": {
       "vercel/zai/glm-5.3": {
         "input": 1.4,
-        "cached": 0.26,
+        "cached": 0.14,
         "output": 4.4,
+        "measured": "ai-gateway /v1/models 2026-12-01",
         "strengths": [
           "code",
           "refactor",
@@ -31,10 +32,34 @@
           "instruction-following"
         ]
       },
+      "vercel/zai/glm-5.3-fast": {
+        "input": 2.1,
+        "cached": 0.21,
+        "output": 6.6,
+        "measured": "ai-gateway /v1/models 2026-12-01",
+        "strengths": [
+          "fast-chat",
+          "orchestration",
+          "iteration"
+        ]
+      },
+      "vercel/zai/glm-5.3-flash": {
+        "input": 0.15,
+        "cached": 0.03,
+        "output": 0.5,
+        "measured": "ai-gateway /v1/models 2026-12-01",
+        "strengths": [
+          "scout",
+          "classification",
+          "cheap-bulk",
+          "subagent-background"
+        ]
+      },
       "vercel/moonshotai/kimi-k3": {
         "input": 3.0,
         "cached": 0.3,
         "output": 15.0,
+        "measured": "ai-gateway /v1/models 2026-12-01",
         "strengths": [
           "hard-reasoning",
           "long-context",
@@ -42,15 +67,37 @@
           "planning"
         ]
       },
+      "vercel/moonshotai/kimi-k3.1-pro": {
+        "input": 2.0,
+        "cached": 0.2,
+        "output": 10.0,
+        "measured": "ai-gateway /v1/models 2026-12-01",
+        "strengths": [
+          "review",
+          "hard-reasoning",
+          "adversarial-check"
+        ]
+      },
       "vercel/deepseek/deepseek-v4.1-flash": {
-        "input": 0.15,
-        "cached": 0.003,
-        "output": 0.6,
+        "input": 0.3,
+        "cached": 0.006,
+        "output": 1.2,
+        "measured": "ai-gateway /v1/models 2026-12-01",
         "strengths": [
           "bulk-extraction",
           "classification",
           "summaries",
           "subagent-background"
+        ]
+      },
+      "vercel/deepseek/deepseek-v4.1-flash-fast": {
+        "input": 0.6,
+        "cached": 0.014,
+        "output": 2.4,
+        "measured": "ai-gateway /v1/models 2026-12-01",
+        "strengths": [
+          "fast-edits",
+          "cheap-fixer"
         ]
       }
     }
@@ -121,7 +168,7 @@
       "fallbacks": [
         "vercel/zai/glm-5.3",
         "vercel/deepseek/deepseek-v4.1-flash",
-        "opencode/deepseek-v4.1-flash-free"
+        "vercel/moonshotai/kimi-k3.1-pro"
       ],
       "cost_ceiling_usd": 0.25,
       "zdr_required": true
@@ -132,8 +179,7 @@
       "variant": null,
       "fallbacks": [
         "vercel/zai/glm-5.3",
-        "opencode/deepseek-v4.1-flash-free",
-        "opencode/minimax-m3.1-flash-free"
+        "vercel/zai/glm-5.3-flash"
       ],
       "cost_ceiling_usd": 0.05,
       "zdr_required": true
@@ -144,8 +190,7 @@
       "variant": null,
       "fallbacks": [
         "vercel/zai/glm-5.3",
-        "opencode/deepseek-v4.1-flash-free",
-        "opencode/beam-free"
+        "vercel/zai/glm-5.3-fast"
       ],
       "cost_ceiling_usd": 0.5,
       "zdr_required": true
@@ -156,7 +201,7 @@
       "variant": "high",
       "fallbacks": [
         "vercel/zai/glm-5.3",
-        "opencode/beam-free"
+        "vercel/moonshotai/kimi-k3.1-pro"
       ],
       "cost_ceiling_usd": 2.0,
       "zdr_required": true
@@ -170,7 +215,8 @@
       ],
       "cost_ceiling_usd": 0,
       "zdr_required": false,
-      "exception": "No multimodal model is on the Token Pass plan. Measured 2026-12-01: the Token Pass gateway key rejects every non-pass model (alibaba/qwen3-vl-instruct -> 'has no Token Pass provider'), and no enabled pass model accepts images. Vision therefore stays on the free OpenCode rail until a multimodal pass model exists."
+      "gateway_unsupported": true,
+      "exception": "No multimodal model is on the Token Pass plan. Measured 2026-12-01: the Token Pass gateway key rejects every non-pass model (alibaba/qwen3-vl-instruct -> 'has no Token Pass provider'), and no enabled pass model accepts images. Vision therefore stays on the free OpenCode rail until a multimodal pass model exists; gateway_call.py rejects this class explicitly."
     },
     "ultrabrain": {
       "description": "Hardest tasks, max reasoning",
@@ -188,8 +234,7 @@
       "variant": null,
       "fallbacks": [
         "vercel/zai/glm-5.3",
-        "opencode/deepseek-v4.1-flash-free",
-        "opencode/minimax-m3.1-flash-free"
+        "vercel/deepseek/deepseek-v4.1-flash-fast"
       ],
       "cost_ceiling_usd": 0.05,
       "zdr_required": true
@@ -198,11 +243,12 @@
   "routing_rules": [
     "Default to a Token Pass model. Measured 2026-12-01: the gateway key is scoped to the pass, so a non-pass model cannot be called at all from this harness.",
     "Every class with a Token Pass model runs on Token Pass: bulk, code, hard-reasoning, ultrabrain, content, scout, review.",
-    "Vision is the one documented exception: no multimodal model is on the pass (see task_classes.vision.exception). It stays on the free rail, and a free fallback is legitimate only where no pass model can serve the task.",
+    "A class marked zdr_required may only list gateway models. Free rails cannot assert zero data retention, so route_executor rejects a ZDR class whose chain contains one.",
+    "Vision is the one documented exception: no multimodal model is on the pass (see task_classes.vision.exception). It runs on the free rail through the OpenCode caller, and gateway_call.py rejects it explicitly with 'no gateway-reachable models' rather than guessing.",
     "Subagent background slots use the cheapest pass seats (deepseek-v4.1-flash, glm-5.3-flash), never Kimi or a max variant.",
-    "Fallback chain walks on any error or empty response.",
-    "Every class keeps at least one gateway-reachable fallback before any free-tier model, so a caller that can only reach the gateway still degrades gracefully.",
-    "Every routing emits a receipt: {task_class, primary, used, fallback_used, cost_usd, latency_ms, success, provider}."
+    "Fallback walks on any error, empty or whitespace-only response, and on a gateway 403/quota error.",
+    "Every routing emits a receipt: {task_class, primary, used, fallback_used, cost_usd, latency_ms, success, provider}.",
+    "A model with no entry in token_pass.models has no price; gateway_call refuses to dispatch it rather than estimate zero."
   ],
   "receipts": {
     "root": "receipts",

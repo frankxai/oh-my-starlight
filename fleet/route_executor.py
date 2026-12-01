@@ -34,6 +34,15 @@ def route(task_class: str) -> dict:
     for k in required:
         if k not in route_def:
             raise ValueError(f"task class '{task_class}' missing field: {k}")
+    chain = [route_def["primary"]] + list(route_def["fallbacks"])
+    # A ZDR class that lists a free rail is a false claim: the free tier cannot
+    # assert zero data retention. Fail at decision time, not after the call.
+    if route_def["zdr_required"]:
+        leaking = [m for m in chain if not m.startswith(("vercel/", "cloudflare-workers-ai/"))]
+        if leaking:
+            raise ValueError(
+                f"task class '{task_class}' is zdr_required but its chain contains "
+                f"non-ZDR models: {leaking}")
     return {
         "task_class": task_class,
         "primary": route_def["primary"],
@@ -41,7 +50,8 @@ def route(task_class: str) -> dict:
         "fallbacks": list(route_def["fallbacks"]),
         "cost_ceiling_usd": route_def["cost_ceiling_usd"],
         "zdr_required": route_def["zdr_required"],
-        "chain": [route_def["primary"]] + list(route_def["fallbacks"]),
+        "gateway_unsupported": bool(route_def.get("gateway_unsupported", False)),
+        "chain": chain,
     }
 
 

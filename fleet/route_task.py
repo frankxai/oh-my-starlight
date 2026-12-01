@@ -32,7 +32,7 @@ def main():
     task = " ".join(args.task)
 
     def resolve(task_text):
-        if args.forced_class:
+        if args.forced_class is not None:
             return {"class": args.forced_class, "source": "declared"}
         return classify(task_text)
 

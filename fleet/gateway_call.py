@@ -29,11 +29,18 @@ ATTEMPT_COUNTER = [0]
 
 
 def gateway_key() -> str:
-    """Read the current vck_ Token Pass key from opencode.json (no hardcoding)."""
+    """Read the gateway key from opencode.json, following a {file:...} indirection."""
     text = OPENCODE_JSON.read_text(encoding="utf-8", errors="replace")
+    ref = re.search(r"\{file:([^}]+)\}", text)
+    if ref:
+        path = Path(ref.group(1).strip())
+        if path.is_file():
+            key = path.read_text(encoding="utf-8").strip()
+            if key:
+                return key
     m = re.search(r"vck_[A-Za-z0-9]+", text)
     if not m:
-        raise RuntimeError("no vck_ gateway key found in opencode.json")
+        raise RuntimeError("no gateway key found: opencode.json has no {file:...} reference and no vck_ token")
     return m.group(0)
 
 
@@ -44,13 +51,19 @@ def pricing() -> dict:
 def estimate_cost(model: str, usage: dict) -> float:
     p = pricing().get(model)
     if not p:
-        return 0.0
+        # No price is not zero spend. Callers must refuse the model, not bill it as free.
+        raise KeyError(f"no price for {model} in token_pass.models")
     u = usage or {}
     pt = float(u.get("prompt_tokens", 0) or 0)
     ct = float(u.get("completion_tokens", 0) or 0)
     cached = float(u.get("prompt_cache_read_tokens", u.get("cache_read_input_tokens", 0)) or 0)
     uncached = max(pt - cached, 0.0)
     return uncached * p["input"] / 1e6 + cached * p["cached"] / 1e6 + ct * p["output"] / 1e6
+
+
+def unpriced(chain: list[str]) -> list[str]:
+    known = pricing()
+    return [m for m in chain if m not in known]
 
 
 def attempt(model: str, key: str, prompt: str, timeout: int = 120) -> tuple[bool, dict]:
@@ -82,21 +95,35 @@ def attempt(model: str, key: str, prompt: str, timeout: int = 120) -> tuple[bool
         return False, {"model": model, "status": None, "error": str(e),
                        "latency_ms": int((time.time() - t0) * 1000)}
     latency = int((time.time() - t0) * 1000)
-    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
     cost = estimate_cost(model, data.get("usage", {}))
     gw = (data.get("provider_metadata") or {}).get("gateway", {})
     provider = gw.get("finalProvider") or (gw.get("routing") or {}).get("finalProvider", "")
+    if not str(content).strip():
+        # An HTTP 200 with no content is a failure, not an answer: the chain must advance.
+        return False, {"model": model, "content": "", "cost_usd": cost,
+                       "latency_ms": latency, "provider": provider,
+                       "error": "empty response body", "status": None}
     return True, {"model": model, "content": content, "cost_usd": cost,
                   "latency_ms": latency, "provider": provider}
 
 
 def call(task_class: str, prompt: str) -> dict:
     r = route(task_class)
-    key = gateway_key()
+    if r.get("gateway_unsupported"):
+        raise RuntimeError(
+            f"task class '{task_class}' is not reachable through the gateway: {r['chain']} "
+            f"(no multimodal model on the Token Pass plan; use the OpenCode rail)")
     chain = [m for m in r["chain"] if m.startswith("vercel/")]
     if not chain:
         raise RuntimeError(
             f"task class '{task_class}' has no gateway-reachable models: {r['chain']}")
+    missing = unpriced(chain)
+    if missing:
+        raise RuntimeError(
+            f"task class '{task_class}' names unpriced models {missing}; add them to "
+            f"token_pass.models rather than estimating zero")
+    key = gateway_key()
     primary = r["primary"]
     failed = []
     for i, model in enumerate(chain):
