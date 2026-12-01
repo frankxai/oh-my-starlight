@@ -23,12 +23,31 @@
 //   session.step.started  -> agent, model.providerID, model.id, variant, started
 //   session.step.ended    -> finish, cost, tokens{input,output,reasoning,cache{read,write}},
 //                            event.created (completion time)
-//   session.step.failed   -> marks the held step as failed, flushed later
+//   session.step.failed   -> notes a provisional failure; never a row on its own
+//
+// Finality marker. Every row built here carries `_final`:
+//   true  -> the step ended; the row is the durable record for that step key.
+//   false -> reserved for provisional writes; nothing in this module emits one
+//            today, but a reader or an older writer may encounter it.
+// Rows written before 2026-12-01 have no `_final` field and are treated as
+// final (backward compatible with the 877 historical rows). Startup seeding
+// must ignore `_final: false` rows so a provisional failure on disk cannot
+// reserve a key and suppress the real metered completion after a restart.
+//
+// Claiming. There is exactly one claim point: `makeRowWriter` adds the key to
+// the shared `written` set only after `append` resolves. Nothing in the
+// collector marks a key as written, so a failed append stays replayable and a
+// repeated `ended` event rebuilds the full row from cached start metadata.
+//
+// Provisional failures. `session.step.failed` keeps the step pending with its
+// start metadata. A later `ended` consumes that metadata and emits one metered
+// row. A failure that never resolves is emitted once, at dispose of the last
+// shared subscriber, not at the failure event and not per session.
 //
 // Keying: the wire payload identifies a step by `sessionID` + `assistantMessageID`
 // and carries no step ID. The durable `seq` differs between the started and ended
 // event of the same step, so it cannot key the pair. `sessionID:assistantMessageID`
-// is therefore the key, which makes a repeated ended event a no-op.
+// is therefore the key, which makes a repeated ended event a no-op at the writer.
 //
 // Pure module: no fs, no process, no clock except the injected `now`. The mapping
 // is asserted in receipt_row.test.mjs without a harness running.
@@ -54,14 +73,11 @@ export function sharedCollector(scope = globalThis, options) {
 }
 
 /**
- * Append-then-claim writer. The key is added to `written` only after `append`
- * resolves truthy, so a single failed append leaves the row eligible for the
- * next replay instead of suppressing it forever. Rows a collector marked
- * provisional (`_final === false`, a recorded failure that can still be
- * completed) are written but not claimed, so the real metered completion still
- * lands and the dedupe set never swallows it.
- */
-/**
+ * Append-then-claim writer. This is the single claim point: the key is added to
+ * `written` only after `append` resolves truthy, so a failed append leaves the
+ * row eligible for replay instead of suppressing it forever. A non-final row
+ * never reserves the key.
+ *
  * @param {{
  *   append?: (row: any) => Promise<boolean>,
  *   written?: Set<string>,
@@ -83,6 +99,20 @@ export function makeRowWriter({ append, written = new Set(), maxSeen = MAX_SEEN 
       return true
     },
   }
+}
+
+/**
+ * Seed the shared dedupe set from ledger rows. Only final rows reserve a key;
+ * a provisional row (`_final: false`) must not suppress the real completion.
+ * Rows written before the marker existed are historical and count as final.
+ */
+export function seedWritten(written, rows) {
+  for (const row of rows) {
+    if (!row || !row.sessionID || !row.messageID) continue
+    if (row._final === false) continue
+    written.add(`${row.sessionID}|${row.messageID}`)
+  }
+  return written
 }
 
 const str = (v) => (typeof v === "string" && v.length > 0 ? v : null)
@@ -110,9 +140,6 @@ function heldFrom(data) {
     agent: str(data.agent),
     started: num(data.started),
     finish: null,
-    // Terminal only once the step actually ended. `session.step.failed` records
-    // a provisional failure (the harness may still complete the step), so it
-    // must not turn the step terminal or claim its key.
     terminal: false,
   }
 }
@@ -142,6 +169,9 @@ function buildRow(held, ended, now) {
     },
     cost_usd: num(ended && ended.cost),
     latency_ms: started !== null && completed !== null ? completed - started : null,
+    // Explicit finality marker, see the header. Final rows keep every existing
+    // field; this is additive.
+    _final: true,
   }
 }
 
@@ -149,19 +179,20 @@ function buildRow(held, ended, now) {
  * Stateful collector over the step event stream. Pure: no IO, no timers.
  *
  * `feed(event)` returns a row when a step completes and null otherwise.
- * `flush()` returns rows for steps that started but never ended (a failed step,
- * an abandoned run) and clears them.
+ * A repeated `ended` rebuilds the row from cached metadata so a caller whose
+ * append failed can replay it; the writer suppresses a duplicate that already
+ * landed. `flush()` returns unresolved steps (failures when `completeOnly`)
+ * and clears them.
  */
 export function makeCollector({ now = () => Date.now() } = {}) {
-  const seen = new Set()
   const pending = new Map()
-  // Metadata for steps already flushed as a provisional failure. Kept so the
-  // real end can still recover the start row instead of rewriting it empty.
-  const flushed = new Map()
+  // Metadata of ended steps, kept so a replayed/repeated end rebuilds a full
+  // row instead of one with every measurement null. Bounded.
+  const completed = new Map()
 
-  const remember = (key) => {
-    seen.add(key)
-    if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value)
+  const rememberCompleted = (key, held) => {
+    completed.set(key, held)
+    if (completed.size > MAX_SEEN) completed.delete(completed.values().next().value)
   }
 
   return {
@@ -172,21 +203,22 @@ export function makeCollector({ now = () => Date.now() } = {}) {
       const key = stepKey(data)
 
       if (e.type === "session.step.started") {
-        if (!key || seen.has(key)) return null
+        if (!key || completed.has(key) || pending.has(key)) return null
         pending.set(key, heldFrom(data))
         return null
       }
 
       if (e.type === "session.step.streamed") {
         // Touch only: a streamed event for a step we never saw start (we
-        // subscribed mid-flight) must not create a pending row, or a later flush
-        // would emit a row with every field null.
-        if (!key || seen.has(key) || !pending.has(key)) return null
+        // subscribed mid-flight) must not create a pending row.
+        if (!key || !pending.has(key)) return null
         return null
       }
 
       if (e.type === "session.step.failed") {
-        if (!key || seen.has(key)) return null
+        // Provisional: keep the step pending with its start metadata. The real
+        // end consumes it; an unresolved failure is flushed at dispose.
+        if (!key || completed.has(key)) return null
         const held = pending.get(key) || heldFrom(data)
         held.finish = str(data.finish) || "failed"
         pending.set(key, held)
@@ -194,12 +226,11 @@ export function makeCollector({ now = () => Date.now() } = {}) {
       }
 
       if (e.type === "session.step.ended") {
-        if (!key || seen.has(key)) return null
-        const held = pending.get(key) || flushed.get(key) || heldFrom(data)
+        const held = pending.get(key) || completed.get(key) || (key ? heldFrom(data) : null)
+        if (!key || !held) return null
         pending.delete(key)
-        flushed.delete(key)
         held.terminal = true
-        remember(key)
+        rememberCompleted(key, held)
         return buildRow(held, { finish: data.finish, cost: data.cost, tokens: data.tokens, completed: e.created }, now())
       }
 
@@ -213,19 +244,12 @@ export function makeCollector({ now = () => Date.now() } = {}) {
         if (sessionID && held.sessionID !== sessionID) continue
         if (options.completeOnly && held.finish === null) continue
         pending.delete(key)
-        if (seen.has(key)) continue
         // A step that never started is not a row (mid-flight subscription).
         if (!held.sessionID || !held.messageID) continue
-        // Claim the key only for a step that is truly finished. A provisional
-        // failure is written but left replayable, so a later end can complete it.
-        if (!options.completeOnly || held.terminal) remember(key)
-        else {
-          flushed.set(key, held)
-          if (flushed.size > MAX_SEEN) flushed.delete(flushed.values().next().value)
-        }
-        const row = buildRow(held, null, now())
-        Object.defineProperty(row, "_final", { value: held.terminal, enumerable: false })
-        rows.push(row)
+        // Anything flushed here is the last word for that step: the subscriber
+        // is going away, so the row is final. The writer claims the key after
+        // the append resolves.
+        rows.push(buildRow(held, null, now()))
       }
       return rows
     },

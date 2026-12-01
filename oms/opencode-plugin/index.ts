@@ -2,7 +2,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
-import { makeRowWriter, sharedCollector } from "./receipt_row.mjs"
+import { makeRowWriter, seedWritten, sharedCollector } from "./receipt_row.mjs"
 
 // Starlight receipts plugin (OmS L3 auto-capture).
 //
@@ -23,10 +23,11 @@ import { makeRowWriter, sharedCollector } from "./receipt_row.mjs"
 //    receipt_row.mjs so it can be unit-tested without a harness running.
 //
 // One row per completed assistant step, keyed by sessionID + assistantMessageID.
-// Steps are flushed on `session.execution.succeeded` and on dispose, but only the
-// ones that already carry a completion signal: `session.step.ended` can arrive
-// after `session.execution.succeeded` for the same step, and a row written with
-// every field null would claim the key and suppress the real row when it lands.
+// A provisional `session.step.failed` never writes a row: it stays pending, a
+// real `session.step.ended` consumes it, and a failure that never resolves is
+// written once when the last shared subscriber disposes. The row key is claimed
+// only after the append resolves, and startup seeding ignores `_final: false`
+// rows so a provisional row on disk cannot suppress a real completion.
 //
 // Kill switch: STARLIGHT_RECEIPTS=0. Debug mirror: STARLIGHT_RECEIPT_DEBUG=1.
 // Paths: STARLIGHT_RECEIPTS_PATH / STARLIGHT_RECEIPT_DEBUG_PATH override.
@@ -60,6 +61,7 @@ async function safeAppend(path: string, line: string): Promise<boolean> {
 // globalThis + Symbol.for so both instances see the same keys without either one
 // owning the ledger. A key already on disk or already written this run is skipped.
 const SEEN = Symbol.for("starlight.receipts.written")
+const SUBSCRIBERS = Symbol.for("starlight.receipts.subscribers")
 const MAX_SEEN = 8192
 
 export default Plugin.define({
@@ -70,6 +72,7 @@ export default Plugin.define({
     const scope = globalThis as Record<symbol, unknown>
     const written = (scope[SEEN] as Set<string> | undefined) ?? new Set<string>()
     scope[SEEN] = written
+    scope[SUBSCRIBERS] = ((scope[SUBSCRIBERS] as number | undefined) ?? 0) + 1
 
     const controller = new AbortController()
     const debug = process.env.STARLIGHT_RECEIPT_DEBUG === "1"
@@ -83,22 +86,32 @@ export default Plugin.define({
       append: (row: any) => safeAppend(RECEIPTS_PATH, JSON.stringify(row)),
     })
 
+    // A failed append leaves the row unclaimed; keep it here so the next event
+    // or the dispose retries it instead of losing the step.
+    const retry: any[] = []
+
     async function emit(rows: any[]) {
-      for (const row of rows) await writer.write(row)
+      for (const row of [...rows, ...retry.splice(0)]) {
+        if (!row || !row.sessionID || !row.messageID) continue
+        if (written.has(`${row.sessionID}|${row.messageID}`)) continue
+        const ok = await writer.write(row)
+        if (!ok && !written.has(`${row.sessionID}|${row.messageID}`) && retry.length < MAX_SEEN) retry.push(row)
+      }
     }
 
     // Seed from the ledger so a restart or a second instance does not rewrite
-    // steps that are already on disk.
+    // steps that are already on disk. Provisional rows do not reserve a key.
     try {
       const text = await readFile(RECEIPTS_PATH, "utf8")
+      const rows: any[] = []
       for (const line of text.trim().split("\n").slice(-MAX_SEEN)) {
         try {
-          const row = JSON.parse(line)
-          if (row && row.sessionID && row.messageID) written.add(`${row.sessionID}|${row.messageID}`)
+          rows.push(JSON.parse(line))
         } catch {
           // a torn or foreign line is not a row
         }
       }
+      seedWritten(written, rows)
     } catch {
       // no ledger yet
     }
@@ -110,16 +123,9 @@ export default Plugin.define({
             if (debug) {
               await safeAppend(RAW_PATH, JSON.stringify(event).slice(0, 2600))
             }
+            if (retry.length) await emit([])
             const row = collector.feed(event)
             if (row) await emit([row])
-            const type = (event as any).type
-            if (type === "session.execution.succeeded") {
-              // Flush only the session that succeeded. An unrelated session's
-              // completion must not flush (and then suppress) this session's
-              // still-coming, fully metered step.
-              const sessionID = (event as any).data?.sessionID
-              await emit(collector.flush({ completeOnly: true, sessionID }))
-            }
           } catch {
             // per-event errors are swallowed; telemetry must never throw
           }
@@ -131,11 +137,14 @@ export default Plugin.define({
 
     return async () => {
       controller.abort()
-      // A reload disposes this instance after the next one is already running.
-      // Flush only steps that had already failed; a step still in flight will be
-      // completed by whoever is writing now, and a half row here would claim that
-      // key and suppress the real one.
+      // A reload disposes an instance while its replacement is already running.
+      // Only the last subscriber flushes unresolved failures, so a provisional
+      // row is written once and never competes with a step still in flight.
+      const remaining = ((scope[SUBSCRIBERS] as number | undefined) ?? 1) - 1
+      scope[SUBSCRIBERS] = remaining
+      if (remaining > 0) return
       await emit(collector.flush({ completeOnly: true }))
+      if (retry.length) await emit([])
     }
   },
 })

@@ -1,6 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { makeCollector, makeRowWriter, sharedCollector, stepKey } from "./receipt_row.mjs"
+import {
+  makeCollector,
+  makeRowWriter,
+  seedWritten,
+  sharedCollector,
+  stepKey,
+} from "./receipt_row.mjs"
 
 // Real payload shapes captured from OpenCode v2.2.5 on 2026-12-01:
 //   session.step.started  {sessionID, assistantMessageID, agent, model:{id,providerID,variant}, started}
@@ -38,6 +44,14 @@ const ended = (overrides = {}) => ({
   ...overrides,
 })
 
+const failure = (overrides = {}) => ({
+  id: "evt_fail",
+  created: 1796095084000,
+  type: "session.step.failed",
+  data: { sessionID: "ses_1", assistantMessageID: "msg_1" },
+  ...overrides,
+})
+
 const fixedClock = () => 1796095090000
 
 test("started + ended produces exactly one complete row", () => {
@@ -63,24 +77,27 @@ test("started + ended produces exactly one complete row", () => {
     cost_usd: 0.004944,
     // ended.created - started.started
     latency_ms: 1796095084467 - 1796095082806,
+    _final: true,
   })
 
-  // A second ended for the same step must not emit again.
-  assert.equal(collector.feed(ended()), null)
   assert.deepEqual(collector.flush(), [])
 })
 
-test("a duplicate ended event produces no second row and no pending leftover", () => {
+test("a duplicate ended event lands once through the writer", async () => {
   const collector = makeCollector({ now: fixedClock })
+  const written = new Set()
+  const landed = []
+  const writer = makeRowWriter({ written, append: async (row) => (landed.push(row), true) })
+
   collector.feed(started())
   const first = collector.feed(ended())
-  const second = collector.feed(ended())
-  const third = collector.feed(ended({ created: 1796095999999 }))
-  assert.ok(first)
-  assert.equal(second, null)
-  assert.equal(third, null)
+  assert.equal(await writer.write(first), true)
+  // A repeated ended rebuilds the same row; the writer's post-append claim
+  // suppresses it, which is the only claim point.
+  assert.equal(await writer.write(collector.feed(ended())), false)
+  assert.equal(await writer.write(collector.feed(ended({ created: 1796095999999 }))), false)
+  assert.equal(landed.length, 1)
   assert.equal(collector.pendingCount(), 0)
-  assert.deepEqual(collector.flush(), [])
 })
 
 test("an ended event with missing tokens still produces a row with nulls, never zeros", () => {
@@ -105,6 +122,7 @@ test("an ended event with missing tokens still produces a row with nulls, never 
   assert.equal(row.agent, null)
   // no started event, so no latency may be invented
   assert.equal(row.latency_ms, null)
+  assert.equal(row._final, true)
 })
 
 test("malformed and non-step payloads produce nothing", () => {
@@ -138,10 +156,7 @@ test("a started step that never ends is flushed once and then forgotten", () => 
 test("a failed step keeps its agent/model and is flushed with finish failed", () => {
   const collector = makeCollector({ now: fixedClock })
   collector.feed(started())
-  assert.equal(
-    collector.feed({ type: "session.step.failed", created: 1796095084000, data: { sessionID: "ses_1", assistantMessageID: "msg_1" } }),
-    null,
-  )
+  assert.equal(collector.feed(failure()), null)
   const rows = collector.flush()
   assert.equal(rows.length, 1)
   assert.equal(rows[0].finish, "failed")
@@ -162,7 +177,7 @@ test("two steps in one session are two rows, not one", () => {
 test("flush({completeOnly}) leaves in-flight steps for whoever finishes them", () => {
   const collector = makeCollector({ now: fixedClock })
   collector.feed(started())
-  collector.feed({ type: "session.step.failed", created: 1796095084000, data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
+  collector.feed(failure())
   collector.feed(started({ data: { ...started().data, assistantMessageID: "msg_2" } }))
   const rows = collector.flush({ completeOnly: true })
   assert.equal(rows.length, 1)
@@ -185,8 +200,8 @@ test("flush scoped to one session leaves another session's failed step pending",
   const collector = makeCollector({ now: fixedClock })
   collector.feed(started())
   collector.feed(started({ data: { ...started().data, sessionID: "ses_9", assistantMessageID: "msg_9" } }))
-  collector.feed({ type: "session.step.failed", data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
-  collector.feed({ type: "session.step.failed", data: { sessionID: "ses_9", assistantMessageID: "msg_9" } })
+  collector.feed(failure())
+  collector.feed(failure({ data: { sessionID: "ses_9", assistantMessageID: "msg_9" } }))
 
   const rows = collector.flush({ completeOnly: true, sessionID: "ses_1" })
   assert.equal(rows.length, 1)
@@ -194,21 +209,72 @@ test("flush scoped to one session leaves another session's failed step pending",
   assert.equal(collector.pendingCount(), 1, "ses_9 must not be flushed by ses_1's completion")
 })
 
-test("a provisional failure is written but does not claim the key; the real end still lands", () => {
+test("failure then end yields exactly one metered row, not a failure row plus a completion", () => {
   const collector = makeCollector({ now: fixedClock })
   collector.feed(started())
-  collector.feed({ type: "session.step.failed", data: { sessionID: "ses_1", assistantMessageID: "msg_1" } })
+  assert.equal(collector.feed(failure()), null, "a failure event must not emit a row")
 
-  const provisional = collector.flush({ completeOnly: true, sessionID: "ses_1" })
-  assert.equal(provisional.length, 1)
-  assert.equal(provisional[0].finish, "failed")
-  assert.equal(provisional[0]._final, false, "a provisional failure is not terminal")
+  const row = collector.feed(ended())
+  assert.ok(row)
+  assert.equal(row.finish, "stop")
+  assert.equal(row.modelID, "deepseek/deepseek-v4.1-flash")
+  assert.equal(row.latency_ms, 1796095084467 - 1796095082806)
 
-  const real = collector.feed(ended())
-  assert.ok(real, "the metered completion must not be suppressed")
-  assert.equal(real.finish, "stop")
-  assert.equal(real.modelID, "deepseek/deepseek-v4.1-flash")
-  assert.equal(real.cost_usd, 0.004944)
+  // Nothing left to flush: the single row consumed the provisional failure.
+  assert.deepEqual(collector.flush(), [])
+  assert.deepEqual(collector.flush({ completeOnly: true }), [])
+})
+
+test("a failed append is replayable at the collector layer, and lands once", async () => {
+  const collector = makeCollector({ now: fixedClock })
+  const written = new Set()
+  const landed = []
+  let attempts = 0
+  const writer = makeRowWriter({
+    written,
+    append: async (row) => {
+      attempts += 1
+      if (attempts === 1) return false
+      landed.push(row)
+      return true
+    },
+  })
+
+  collector.feed(started())
+  const first = collector.feed(ended())
+  assert.equal(await writer.write(first), false, "first append fails")
+  assert.equal(written.has("ses_1|msg_1"), false, "no claim before the append resolves")
+
+  // The collector must still be able to rebuild the full row: the first claim
+  // did not consume the key.
+  const replay = collector.feed(ended())
+  assert.ok(replay, "the replay must reach the writer")
+  assert.equal(replay.modelID, "deepseek/deepseek-v4.1-flash")
+  assert.equal(replay.latency_ms, 1796095084467 - 1796095082806)
+  assert.equal(await writer.write(replay), true)
+  assert.equal(landed.length, 1, "the row landed exactly once")
+  assert.equal(attempts, 2, "one failed attempt, one successful replay")
+})
+
+test("restart seeding ignores provisional rows on disk", async () => {
+  const written = new Set()
+  const landed = []
+  const writer = makeRowWriter({ written, append: async (row) => (landed.push(row), true) })
+
+  // A provisional failure row for key K is already on disk when the plugin starts.
+  seedWritten(written, [
+    { sessionID: "ses_1", messageID: "msg_1", finish: "failed", _final: false },
+    { sessionID: "ses_old", messageID: "msg_old", finish: "stop" }, // historical, no marker
+  ])
+  assert.equal(written.has("ses_1|msg_1"), false, "a provisional row must not reserve the key")
+  assert.equal(written.has("ses_old|msg_old"), true, "a historical row still counts as final")
+
+  // The real end for K then lands exactly once.
+  const real = { sessionID: "ses_1", messageID: "msg_1", finish: "stop", modelID: "m", latency_ms: 1, _final: true }
+  assert.equal(await writer.write(real), true)
+  assert.equal(await writer.write(real), false)
+  assert.equal(landed.length, 1)
+  assert.equal(landed[0]._final, true)
 })
 
 test("an append failure leaves the key replayable; a retry writes the row exactly once", async () => {
