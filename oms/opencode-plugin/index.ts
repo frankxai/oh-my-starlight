@@ -1,54 +1,102 @@
 ﻿import { Plugin } from "@opencode/plugin"
-import { appendFile, mkdir } from "node:fs/promises"
+import { appendFile, mkdir, readFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { dirname, isAbsolute, join } from "node:path"
+import { makeCollector } from "./receipt_row.mjs"
 
-// Starlight receipts plugin (OmS L3, Phase 1 auto-capture).
-// One receipt per completed agent-loop model step (session.step.started/.ended),
-// joined with the step's model/agent info. Auxiliary calls (title, compaction,
-// generate) do not emit step events and are excluded; session.usage.updated totals them.
+// Starlight receipts plugin (OmS L3 auto-capture).
 //
-// Dedupe: the plugin host may run several setup instances (app + background
-// service); each instance claims the step's message ID in shared plugin storage
-// before writing, so a step is recorded once. Downstream may still dedupe by
-// messageID as belt-and-braces.
+// HISTORY, because every bug here was silent and each cost real time:
 //
-// Kill switch: STARLIGHT_RECEIPTS=0. Debug mirror: STARLIGHT_RECEIPT_DEBUG=1
-// (append full event shapes to opencode_events_raw.jsonl; keep off in normal use).
-// Paths: STARLIGHT_RECEIPTS_PATH / STARLIGHT_RECEIPT_DEBUG_PATH override the
-// defaults (used by sanitized template installs; unset = Starlight defaults).
+// 1. Path. The default was cwd-relative, so every session wrote its own ledger
+//    and the fleet ledger stayed empty. mkdir also used
+//    path.substring(0, lastIndexOf("/")), which returns "" for a backslash path
+//    on Windows; mkdir("") threw and the catch swallowed every row. The fallback
+//    is now the fleet ledger directory, ~/.starlight/harness/receipts.
+//
+// 2. Events, twice. The first subscription used `session.step.started` /
+//    `session.step.ended` on a build that did not emit them. It was then moved
+//    to `message.updated` + `session.idle`, which was true on 2026-11-28 and
+//    false from 2026-11-29 on: OpenCode v2.2.5 publishes `session.step.*` and
+//    `session.execution.*`. Rows stopped at 2026-11-29 04:16 while runs
+//    continued, and nothing noticed. The mapping now matches v2.2.5 and lives in
+//    receipt_row.mjs so it can be unit-tested without a harness running.
+//
+// One row per completed assistant step, keyed by sessionID + assistantMessageID.
+// Steps are flushed on `session.execution.succeeded` and on dispose, but only the
+// ones that already carry a completion signal: `session.step.ended` can arrive
+// after `session.execution.succeeded` for the same step, and a row written with
+// every field null would claim the key and suppress the real row when it lands.
+//
+// Kill switch: STARLIGHT_RECEIPTS=0. Debug mirror: STARLIGHT_RECEIPT_DEBUG=1.
+// Paths: STARLIGHT_RECEIPTS_PATH / STARLIGHT_RECEIPT_DEBUG_PATH override.
 
-const RECEIPTS_PATH = process.env.STARLIGHT_RECEIPTS_PATH
-  || "receipts/opencode.jsonl"
-const RAW_PATH = process.env.STARLIGHT_RECEIPT_DEBUG_PATH
-  || "receipts/opencode_events_raw.jsonl"
+const RECEIPTS_DIR = join(homedir(), ".starlight", "harness", "receipts")
+
+function resolvePath(envValue: string | undefined, fallback: string): string {
+  const raw = envValue || join(RECEIPTS_DIR, fallback)
+  return isAbsolute(raw) ? raw : join(RECEIPTS_DIR, raw)
+}
+
+const RECEIPTS_PATH = resolvePath(process.env.STARLIGHT_RECEIPTS_PATH, "opencode.jsonl")
+const RAW_PATH = resolvePath(process.env.STARLIGHT_RECEIPT_DEBUG_PATH, "opencode_events_raw.jsonl")
 
 async function safeAppend(path: string, line: string) {
   try {
-    await mkdir(path.substring(0, path.lastIndexOf("/")), { recursive: true })
+    await mkdir(dirname(path), { recursive: true })
     await appendFile(path, line + "\n", "utf8")
   } catch {
-    // never break the harness over telemetry
+    // telemetry must never break the harness
   }
 }
+
+// This harness loads the same plugin entrypoint twice per cycle (two successful
+// "loading plugin" lines, milliseconds apart) and disposes instances in an order
+// that made a setup-time "I am the only writer" flag either stealable or stuck.
+// Two subscriptions wrote every row twice on 2026-12-01, and a stuck flag later
+// wrote nothing. Dedupe on the row key instead, in a Set shared through
+// globalThis + Symbol.for so both instances see the same keys without either one
+// owning the ledger. A key already on disk or already written this run is skipped.
+const SEEN = Symbol.for("starlight.receipts.written")
+const MAX_SEEN = 8192
 
 export default Plugin.define({
   id: "starlight-receipts",
   async setup(ctx) {
     if (process.env.STARLIGHT_RECEIPTS === "0") return
 
-    const inflight = new Map<string, InflightStep>()
+    const scope = globalThis as Record<symbol, unknown>
+    const written = (scope[SEEN] as Set<string> | undefined) ?? new Set<string>()
+    scope[SEEN] = written
+
     const controller = new AbortController()
     const debug = process.env.STARLIGHT_RECEIPT_DEBUG === "1"
+    const collector = makeCollector()
 
-    async function claimOnce(messageID: string): Promise<boolean> {
-      try {
-        const key = `seen:${messageID}`
-        const prior = await ctx.storage.get(key)
-        if (prior) return false
-        await ctx.storage.set(key, true)
-        return true
-      } catch {
-        return true // storage unavailable: write anyway, downstream dedupes by messageID
+    async function emit(rows: any[]) {
+      for (const row of rows) {
+        const key = `${row.sessionID}|${row.messageID}`
+        if (written.has(key)) continue
+        written.add(key)
+        if (written.size > MAX_SEEN) written.delete(written.values().next().value as string)
+        await safeAppend(RECEIPTS_PATH, JSON.stringify(row))
       }
+    }
+
+    // Seed from the ledger so a restart or a second instance does not rewrite
+    // steps that are already on disk.
+    try {
+      const text = await readFile(RECEIPTS_PATH, "utf8")
+      for (const line of text.trim().split("\n").slice(-MAX_SEEN)) {
+        try {
+          const row = JSON.parse(line)
+          if (row && row.sessionID && row.messageID) written.add(`${row.sessionID}|${row.messageID}`)
+        } catch {
+          // a torn or foreign line is not a row
+        }
+      }
+    } catch {
+      // no ledger yet
     }
 
     void (async () => {
@@ -58,46 +106,10 @@ export default Plugin.define({
             if (debug) {
               await safeAppend(RAW_PATH, JSON.stringify(event).slice(0, 2600))
             }
-            const data = (event as any).data
-            if (!data) continue
-            if (event.type === "session.step.started") {
-              const model = data.model ?? {}
-              inflight.set(data.assistantMessageID, {
-                providerID: model.providerID ?? null,
-                modelID: model.id ?? null,
-                variant: model.variant ?? null,
-                agent: data.agent ?? null,
-                startedMs: data.started ?? Date.now(),
-              })
-            } else if (event.type === "session.step.ended") {
-              const s = inflight.get(data.assistantMessageID)
-              inflight.delete(data.assistantMessageID)
-              if (data.assistantMessageID && !(await claimOnce(data.assistantMessageID))) continue
-              const tokens = data.tokens ?? {}
-              await safeAppend(
-                RECEIPTS_PATH,
-                JSON.stringify({
-                  ts: new Date().toISOString(),
-                  source: "opencode-plugin",
-                  sessionID: data.sessionID ?? null,
-                  messageID: data.assistantMessageID ?? null,
-                  providerID: s?.providerID ?? null,
-                  modelID: s?.modelID ?? null,
-                  variant: s?.variant ?? null,
-                  agent: s?.agent ?? null,
-                  finish: data.finish ?? null,
-                  tokens: {
-                    input: tokens.input ?? 0,
-                    output: tokens.output ?? 0,
-                    reasoning: tokens.reasoning ?? 0,
-                    cache_read: tokens.cache?.read ?? 0,
-                    cache_write: tokens.cache?.write ?? 0,
-                  },
-                  cost_usd: data.cost ?? 0,
-                  latency_ms: s ? Date.now() - s.startedMs : null,
-                }),
-              )
-            }
+            const row = collector.feed(event)
+            if (row) await emit([row])
+            const type = (event as any).type
+            if (type === "session.execution.succeeded") await emit(collector.flush({ completeOnly: true }))
           } catch {
             // per-event errors are swallowed; telemetry must never throw
           }
@@ -107,14 +119,13 @@ export default Plugin.define({
       }
     })()
 
-    return () => controller.abort()
+    return async () => {
+      controller.abort()
+      // A reload disposes this instance after the next one is already running.
+      // Flush only steps that had already failed; a step still in flight will be
+      // completed by whoever is writing now, and a half row here would claim that
+      // key and suppress the real one.
+      await emit(collector.flush({ completeOnly: true }))
+    }
   },
 })
-
-interface InflightStep {
-  providerID: string | null
-  modelID: string | null
-  variant: string | null
-  agent: string | null
-  startedMs: number
-}

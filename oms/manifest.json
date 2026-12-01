@@ -70,6 +70,14 @@
       "role": "receipt auto-capture from OpenCode agent-loop step events"
     },
     {
+      "path": "oms/opencode-plugin/receipt_row.mjs",
+      "role": "v2.2.5 receipt mapping: one row per assistant step from session.step.started + session.step.ended; completeOnly flush; null never zero"
+    },
+    {
+      "path": "oms/opencode-plugin/receipt_row.test.mjs",
+      "role": "node:test unit tests for the receipt mapping (dedupe, null-not-zero, failed step, two steps one session)"
+    },
+    {
       "path": "oms/verify.py",
       "role": "package release gate (files, schema-battery parity, selftest, route smoke, config sync)"
     },
