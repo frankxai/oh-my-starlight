@@ -1,0 +1,1 @@
+{"ts": "2026-12-01T04:44:15.210304+00:00", "id": "4c932f4244e6", "task_class": "scout", "primary": "vercel/zai/glm-5.3-flash", "used": "vercel/zai/glm-5.3-flash", "fallback_used": false, "cost_usd": 1.9e-05, "cost_over_ceiling": false, "latency_ms": 506, "success": true, "provider": "", "machine": "unknown"}
